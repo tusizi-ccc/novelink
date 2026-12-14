@@ -9,6 +9,7 @@ name = "novelink"
 path = "src/main.rs"
 
 [dependencies]
+semver = "1"
 kn-platform.workspace = true
 kn-render.workspace = true
 kn-ui.workspace = true

@@ -179,7 +179,8 @@ impl App for Novelink {
                 Box::new(move |app: &mut Novelink| {
                     if let Ok(release) = result {
                         // 已经提示过的版本不再重复弹。
-                        if update::is_newer(release.display_version(), update::APP_VERSION)
+                        if app.config.update_auto && !app.config.offline
+                            && update::is_newer(release.display_version(), update::APP_VERSION)
                             && app.config.update_skipped != release.tag
                         {
                             app.update_ready = Some(release);
@@ -199,6 +200,9 @@ impl App for Novelink {
                     "恢复提示",
                     &text,
                 )));
+            }
+            if !self.config.update_auto || self.config.offline {
+                self.update_ready = None;
             }
             if let Some(release) = self.update_ready.take() {
                 // 同一个版本只提示一次；用户关掉后记进 config，下次不再弹。

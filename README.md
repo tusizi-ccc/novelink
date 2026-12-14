@@ -6,7 +6,7 @@ Novelink 是 [Kindlia](https://github.com/mmnnwjw/Kindlia) 的 fork：Rust 核�
 排版、EPUB 解析、网络与业务逻辑沿用上游，Android 原生外壳在上游移植版基础上改名。
 本项目在此之上调整了版本线、把更新检查接到本仓库的 GitHub Releases，并继续开发。
 
-- 当前版本：**beta0.0.1**
+- 当前版本：**beta0.0.2**
 - 仓库：<https://github.com/tusizi-ccc/novelink>
 - 上游：<https://github.com/mmnnwjw/Kindlia>（作者 **mmnnwjw**）
 - 许可：**GPL-3.0-or-later**（与上游一致）
@@ -28,12 +28,12 @@ Novelink 是 [Kindlia](https://github.com/mmnnwjw/Kindlia) 的 fork：Rust 核�
 
 ## 下载
 
-安装包从 Releases 取：
+已发布版本可在 Releases 查看。本地构建的版本可能更高。
 
 <https://github.com/tusizi-ccc/novelink/releases>
 
 产物是双架构（`arm64-v8a` + `x86_64`）的 debug 签名 APK。沿用同一签名覆盖安装即可，
-升级不会清掉阅读偏好、登录会话与书架；旧的设备级设置与应用 PIN 会被清理。
+同包名升级保留阅读偏好、登录会话与书架。旧版 Kindlia 的包名不同，与 Novelink 各自保存数据。
 
 ## 系统要求
 
@@ -68,14 +68,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-android.ps1 
 在 `ExecutionPolicy` 为 `Restricted` 的机器上，直接 `.\scripts\build-android.ps1` 会被拒绝，
 需要像上面那样用 `-ExecutionPolicy Bypass -File` 调用。
 
-只想验证 Kotlin / Gradle 侧：
+已有当前版本的原生库时可单独打包。
 
 ```bat
 cd android
 gradlew.bat :app:assembleDebug
 ```
 
-`syncRustLibs` 在缺 `.so` 时**只警告、不让构建失败**，所以没有原生库的机器也能先单独验证外壳。
+`syncRustLibs` 会检查原生库是否齐全，缺少任一目标 ABI 的库将中止打包。
 
 ### 关于 `rust/third_party`
 
@@ -137,18 +137,16 @@ https://api.github.com/repos/tusizi-ccc/novelink/releases
 ```
 
 只读公开数据（不带账号、Cookie、书名或阅读路径），**只提示、不自动下载、不自动安装**。
-启动时会自动查一次，可在「设置 → 内容 → 自动检查更新」关掉；同一个版本只提示一次。
+启动时会自动查一次，可在「设置 → 内容 → 自动检查更新」关掉；同一个版本只提示一次。离线模式暂停检查。点击「打开发布页」会调用系统浏览器。
 
 版本比较是保守的：远端版本必须严格高于本地才会提示。预发布写法（`beta0.0.1`）会先规范化成
 `0.0.1` + `beta` 再比较，因此 `beta0.0.1` 与 `0.0.1` 视为同一版本线的预发布/正式版关系。
 
 ## 真机测试
 
-已在 Poke3（Android 10，1072 × 1448）覆盖安装并复测书架分页、历史、文库选卷与下载、
-目录、翻页、前后台切换与重启续读，并沿用设备登录会话。
+在 Poke3（Android 10）和 Motorola Edge 70（Android 16）上分别从 beta0.0.1 覆盖升级，检查启动、关于、更新检查和系统浏览器跳转。手机验证了已登录书架、收藏和历史。Poke3 验证了离线检查与游客阅读、翻页及菜单。Kindlia 和 Novelink 各自保存数据。
 
-在 Poke3 上运行 ARM64 Rust 单元测试：业务、网络、平台、界面、渲染、文字排版共 153 项通过
-（仅 Windows 启用的测试不在此列）。未实测 x86_64 设备。
+每台设备均通过 159 项 ARM64 Rust 单元测试，覆盖业务、网络、平台、界面、渲染和排版。未实测 x86_64 设备。
 
 ## 目录
 

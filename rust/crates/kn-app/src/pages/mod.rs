@@ -237,6 +237,19 @@ pub fn button(
     id: u32,
     enabled: bool,
 ) {
+    let r = control_rect(cx.width, cx.app.metrics.margin, rect);
+    button_in_rect(cx, frame, r, text, id, enabled);
+}
+
+// 发现页工具栏已在布局时留好间距，绘制与点击都使用完整矩形。
+fn button_in_rect(
+    cx: &mut Cx<Novelink>,
+    frame: &mut Bitmap,
+    rect: Rect,
+    text: &str,
+    id: u32,
+    enabled: bool,
+) {
     let m = cx.app.metrics;
     let mut ink = Ink {
         fonts: cx.fonts,
@@ -248,7 +261,7 @@ pub fn button(
         frame,
         &cx.theme,
         &m,
-        control_rect(cx.width, m.margin, rect),
+        rect,
         text,
         if enabled {
             ButtonStyle::Secondary
@@ -257,7 +270,7 @@ pub fn button(
         },
     );
     cx.hits
-        .add(HitId(id), control_rect(cx.width, m.margin, rect))
+        .add(HitId(id), rect)
         .enabled(enabled)
         .rounded(m.radius);
 }
@@ -304,13 +317,12 @@ pub fn row(
 pub fn select_button(
     cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
-    rect: Rect,
+    r: Rect,
     label: &str,
     id: u32,
     enabled: bool,
 ) {
     let m = cx.app.metrics;
-    let r = control_rect(cx.width, m.margin, rect);
     let mut ink = Ink {
         fonts: cx.fonts,
         glyphs: cx.glyphs,
@@ -322,14 +334,13 @@ pub fn select_button(
 pub fn search_bar(
     cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
-    rect: Rect,
+    r: Rect,
     query: &str,
     placeholder: &str,
     bar_id: u32,
     clear_id: u32,
 ) {
     let m = cx.app.metrics;
-    let r = control_rect(cx.width, m.margin, rect);
     let mut ink = Ink {
         fonts: cx.fonts,
         glyphs: cx.glyphs,

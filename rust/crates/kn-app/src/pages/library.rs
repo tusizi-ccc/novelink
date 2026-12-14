@@ -94,6 +94,8 @@ pub struct LibraryPage {
     pages: usize,
     page: usize,
     rows: usize,
+    // 系统键盘异步收起，提交或返回时 cx.height 可能仍是被键盘压缩后的高度。
+    list_height: u32,
     loading: bool,
     notice: String,
     generation: u64,
@@ -154,6 +156,7 @@ impl LibraryPage {
             pages: 1,
             page: 0,
             rows: 6,
+            list_height: 0,
             loading: false,
             notice: String::new(),
             generation: 0,
@@ -209,27 +212,22 @@ impl LibraryPage {
             None
         }
     }
-    fn load(&mut self, cx: &mut Cx<Novelink>, refresh: bool) {
+    fn discover_rows(&self, cx: &Cx<Novelink>) -> usize {
         let m = cx.app.metrics;
         let gap = m.section_gap();
+        let controls = if self.searching {
+            gap + m.touch + gap / 2 + m.option_h() + gap
+        } else {
+            m.discover_controls_h()
+        };
+        let bottom = if !self.return_on_close { m.tab_bar_h() } else { 0 };
+        let reserved = m.header_h() + controls + m.pager_h() + bottom;
+        (self.list_height.saturating_sub(reserved) / m.row_h_cover()).max(1) as usize
+    }
+
+    fn load(&mut self, cx: &mut Cx<Novelink>, refresh: bool) {
         if self.discover {
-            let bar_h = (m.touch as f32 * 0.92).round() as u32;
-            let controls = if self.searching {
-                gap + m.touch + gap / 2 + m.option_h() + gap
-            } else {
-                gap + m.touch + gap / 2 + bar_h + gap
-            };
-            self.rows = (cx.height.saturating_sub(
-                m.header_h()
-                    + controls
-                    + if self.return_on_close {
-                        0
-                    } else {
-                        m.tab_bar_h()
-                    }
-                    + m.pager_h(),
-            ) / m.row_h_cover())
-            .max(1) as usize;
+            self.rows = self.discover_rows(cx);
         }
         self.loading = true;
 
@@ -449,6 +447,7 @@ impl Page<Novelink> for LibraryPage {
         })
     }
     fn enter(&mut self, cx: &mut Cx<Novelink>, _returning: bool) {
+        self.list_height = cx.height;
         let m = cx.app.metrics;
         let gap = m.section_gap();
         if !_returning && !self.local && !self.discover && !self.history {
@@ -475,6 +474,18 @@ impl Page<Novelink> for LibraryPage {
         .max(1) as usize;
         self.load(cx, false);
     }
+    fn on_resize(&mut self, cx: &mut Cx<Novelink>) {
+        if self.editing || !self.discover {
+            return;
+        }
+        self.list_height = cx.height;
+        let rows = self.discover_rows(cx);
+        if rows != self.rows {
+            self.page = self.page.saturating_mul(self.rows) / rows;
+            self.load(cx, false);
+        }
+    }
+
     fn wants_backdrop(&self) -> kn_ui::Backdrop {
         self.picker
             .as_ref()

@@ -59,6 +59,23 @@ object NovelinkBridge {
         }
     }
 
+    // Always open the project's fixed HTTPS URL, never a URL supplied by release notes.
+    @JvmStatic
+    fun openReleases() {
+        val act = activity ?: return
+        act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+            val url = android.net.Uri.parse("https://github.com/tusizi-ccc/novelink/releases")
+            try {
+                act.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, url))
+            } catch (_: android.content.ActivityNotFoundException) {
+                android.widget.Toast.makeText(act, "未找到可打开链接的浏览器", android.widget.Toast.LENGTH_LONG).show()
+            } catch (_: SecurityException) {
+                android.widget.Toast.makeText(act, "系统不允许打开浏览器", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     @JvmStatic
     fun finishApp() {
         val act = activity ?: return

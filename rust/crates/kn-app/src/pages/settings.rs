@@ -319,10 +319,9 @@ impl Page<Novelink> for SettingsPage {
             .take(rows)
         {
             let r = Rect::new(0, y, cx.width, row_h as u32);
-            ink.text(
+            ink.text_mid(
                 frame,
-                side,
-                y + (row_h - (m.body * 1.25) as i32) / 2,
+                side, r,
                 title,
                 m.body,
                 theme.foreground,

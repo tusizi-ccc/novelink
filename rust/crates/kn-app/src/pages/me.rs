@@ -40,15 +40,15 @@ impl Page<Novelink> for MePage {
                 &m,
                 "关于 Novelink",
                 &[
-                    concat!("Novelink Android v", "beta0.0.1"),
+                    &format!("Novelink Android {}", crate::update::APP_VERSION),
                     "Novelia 第三方阅读客户端",
-                    "基于 Kindlia 改写 · GPL-3.0-or-later",
-                    "感谢 Kindlia (mmnnwjw) 的开源实现",
+                    "开源许可 · GPL-3.0-or-later",
+                    "感谢 mmnnwjw 的 Kindlia 与 KinNovel",
                     crate::update::PROJECT_URL,
                 ],
                 &[
                     ("检查更新", HitId(2), ButtonStyle::Primary),
-                    ("好", HitId(1), ButtonStyle::Secondary),
+                    ("关闭", HitId(1), ButtonStyle::Secondary),
                 ],
             );
             return;

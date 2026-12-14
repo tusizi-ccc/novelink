@@ -282,7 +282,7 @@ impl TextEditor {
         let top = field.y + (field.h as i32 - line_h) / 2;
         if empty {
             frame.fill_rect(Rect::new(field.x + pad, top, 3, line_h as u32), theme.foreground);
-            ink.text(frame, field.x + pad + 10, top, placeholder, size, theme.muted);
+            ink.text_mid(frame, field.x + pad + 10, field, placeholder, size, theme.muted);
             return;
         }
         let shown = |chars: &[char]| -> String { if self.masked { "●".repeat(chars.len()) } else { chars.iter().collect() } };
@@ -298,16 +298,18 @@ impl TextEditor {
             }
             skip += 1;
         }
+        // 光标两侧与省略号共用一条基线，移动光标不会让两段文字上下错位。
+        let before = shown(&self.text[skip..self.cursor]);
+        let prefix = if skip > 0 { "…" } else { "" };
+        let rest = ink.fit(&after, size, (avail - ink.width(prefix, size) - ink.width(&before, size) - 6.0).max(0.0));
+        let baseline = ink.centered_baseline(field, &format!("{prefix}{before}{rest}"), size);
         let mut x = (field.x + pad) as f32;
         if skip > 0 {
-            x += ink.text(frame, x as i32, top, "…", size, theme.muted);
+            x += ink.at_baseline(frame, x as i32, baseline, "…", size, theme.muted);
         }
-        let before = shown(&self.text[skip..self.cursor]);
-        x += ink.text(frame, x as i32, top, &before, size, theme.foreground);
+        x += ink.at_baseline(frame, x as i32, baseline, &before, size, theme.foreground);
         frame.fill_rect(Rect::new(x as i32 + 1, top, 3, line_h as u32), theme.foreground);
-        let limit = field.right() - pad - clear_w;
-        let rest = ink.fit(&after, size, (limit as f32 - x - 6.0).max(0.0));
-        ink.text(frame, x as i32 + 6, top, &rest, size, theme.foreground);
+        ink.at_baseline(frame, x as i32 + 6, baseline, &rest, size, theme.foreground);
         // 清空按钮 (×)
         let cr = Rect::new(field.right() - clear_w, field.y, clear_w as u32, field.h);
         let (cx, cy) = ((cr.x + cr.w as i32 / 2) as f32, (cr.y + cr.h as i32 / 2) as f32);

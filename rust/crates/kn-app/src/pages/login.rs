@@ -175,10 +175,9 @@ fn draw_idle_field(
         (text, theme.foreground)
     };
     let shown = ink.fit(&shown, m.body, (r.w as i32 - 2 * pad).max(0) as f32);
-    ink.text(
+    ink.text_mid(
         frame,
-        r.x + pad,
-        r.y + (r.h as i32 - (m.body * 1.25) as i32) / 2,
+        r.x + pad, r,
         &shown,
         m.body,
         color,

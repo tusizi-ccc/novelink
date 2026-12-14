@@ -380,6 +380,9 @@ pub trait Page<A: App> {
     /// 即将休眠 (落盘阅读进度等)。在 `App::on_suspend` 之前调用。
     fn on_suspend(&mut self, _cx: &mut Cx<A>) {}
 
+    /// Android 窗口尺寸已更新（包括系统输入法弹出和收起）。
+    fn on_resize(&mut self, _cx: &mut Cx<A>) {}
+
     /// 系统唤醒后恢复页面自身的计时等状态, 不把休眠时间计入。
     fn on_resume(&mut self, _cx: &mut Cx<A>) {}
     /// 弹窗式页面要的背景 (见 [`Backdrop`]); 运行时在下一次绘制前用 [`Page::set_backdrop`] 交给页面一次。
@@ -969,6 +972,8 @@ pub fn run<A: App>(
                         input.reset();
                         frame = Bitmap::new(rt.width, rt.height, rt.app.theme().background);
                         cache = FrameCache::new(width, height);
+                        let entry = stack.top();
+                        entry.page.on_resize(&mut rt.cx(entry.instance));
                     }
                     // Activity 重建时，同尺寸也可能是全新的空位图。
                     cache.invalidate();

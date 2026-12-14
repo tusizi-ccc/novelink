@@ -1,13 +1,4 @@
-//! 更新检查：向 Novelink 的 GitHub Releases 查询最新版本。
-//!
-//! 数据源是 GitHub REST API（`GET /repos/{owner}/{repo}/releases`，只取公开数据，
-//! 不带账号、Cookie、书名或阅读路径）。返回的 JSON 只解析版本与说明文字，
-//! 不做任何自动下载或自动安装：用户点「下载」时才交给系统浏览器/下载器。
-//!
-//! 版本号比较按 SemVer 的核心部分（major.minor.patch）加预发布后缀做**保守**处理：
-//! `beta0.0.1` 这种非标准写法先规范化成 `0.0.1` + 后缀 `beta`，再与 GitHub 上的
-//! tag 比较。只有当远端严格大于本地时才提示，避免因为写法差异反复打扰。
-
+//! Check public GitHub Releases. Accept both beta-prefixed and SemVer tags.
 use std::time::Duration;
 
 /// Novelink 的更新来源（用户的 GitHub 仓库）。
@@ -16,11 +7,11 @@ pub const REPO_NAME: &str = "novelink";
 /// 仓库主页（「关于」里显示）。
 pub const PROJECT_URL: &str = "https://github.com/tusizi-ccc/novelink";
 
-/// 对用户展示的应用版本号。
-///
-/// Cargo 的 `CARGO_PKG_VERSION` 必须是合法 SemVer（`0.0.1-beta`），而本项目对外
-/// 使用 `beta0.0.1` 这种写法。这里统一成对外写法，所有界面与更新比较都用它。
-pub const APP_VERSION: &str = "beta0.0.1";
+/// Keep the public beta tag in sync with the Rust workspace version.
+pub const APP_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_PRE"), env!("CARGO_PKG_VERSION_MAJOR"), ".",
+    env!("CARGO_PKG_VERSION_MINOR"), ".", env!("CARGO_PKG_VERSION_PATCH")
+);
 
 /// 一次更新检查的结果。
 #[derive(Clone, Debug, Default)]
@@ -49,80 +40,31 @@ const MAX_NOTES: usize = 4000;
 /// 单次请求的响应体上限。
 const MAX_BODY: usize = 512 * 1024;
 
-/// 规范化后的版本：核心三段 + 小写预发布后缀。
-pub type Key = (u64, u64, u64, String);
+type Key = semver::Version;
 
-/// 把任意写法的版本标签规范成可比较的 (major, minor, patch, 后缀)。
-///
-/// 支持：`v1.2.3`、`1.2.3`、`beta0.0.1`、`beta 0.0.1`、`1.2.3-beta.1`、
-/// `1.3.1-android.3`。解析不出数字时返回 `None`。
-pub fn normalize(tag: &str) -> Option<Key> {
-    let t = tag.trim();
-    // 去掉前导 v/V（`beta` 这种字母前缀属于预发布标记，不能动）。
-    let t = t.strip_prefix(['v', 'V']).unwrap_or(t);
-    // 第一段数字之前的一切都当作预发布前缀（beta / alpha / rc）。
-    let start = t.find(|c: char| c.is_ascii_digit())?;
-    let (prefix, rest) = t.split_at(start);
-
-    let mut numbers = [0u64; 3];
-    let mut suffix_tail = String::new();
-    for (i, part) in rest.split('.').enumerate() {
-        if i >= 3 {
-            // `1.2.3.4` 的第 4 段整体并入后缀，只用于展示比较。
-            if !suffix_tail.is_empty() {
-                suffix_tail.push('.');
-            }
-            suffix_tail.push_str(part);
-            continue;
-        }
-        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if digits.is_empty() {
-            break;
-        }
-        numbers[i] = digits.parse().ok()?;
-        // 同一段里剩下的部分（`3-android` 的 `-android`）并入后缀。
-        let remain = part[digits.len()..].trim_matches(['-', '+', '_', '.']);
-        if !remain.is_empty() {
-            if !suffix_tail.is_empty() {
-                suffix_tail.push('.');
-            }
-            suffix_tail.push_str(remain);
-        }
+fn normalize(tag: &str) -> Option<Key> {
+    let tag = tag.trim().to_ascii_lowercase();
+    let tag = tag.strip_prefix('v').unwrap_or(&tag);
+    let start = tag.find(|c: char| c.is_ascii_digit())?;
+    let (prefix, digits) = tag.split_at(start);
+    let prefix = prefix.trim().trim_end_matches('-');
+    if !matches!(prefix, "" | "beta" | "alpha" | "rc") {
+        return None;
     }
-
-    let mut suffix = String::new();
-    let pre = prefix.trim().trim_matches(['-', '+', '_', '.']);
-    if !pre.is_empty() {
-        suffix.push_str(pre);
+    let mut version = digits.to_string();
+    if digits.split('.').count() == 2 && digits.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        version.push_str(".0");
     }
-    if !suffix_tail.is_empty() {
-        if !suffix.is_empty() {
-            suffix.push('.');
-        }
-        suffix.push_str(&suffix_tail);
+    if !prefix.is_empty() {
+        version = format!("{version}-{prefix}");
     }
-    Some((
-        numbers[0],
-        numbers[1],
-        numbers[2],
-        suffix.to_ascii_lowercase(),
-    ))
+    let mut key = semver::Version::parse(&version).ok()?;
+    key.build = semver::BuildMetadata::EMPTY;
+    Some(key)
 }
 
-/// 远端是否比本地新。
-///
-/// 核心版本更高即新；核心相同时，只有「本地带预发布后缀、远端不带」（即远端是同一
-/// 版本的正式版）才算新。其余一律视为不比本地新，宁可少提醒。
 pub fn is_newer(remote: &str, local: &str) -> bool {
-    let (Some(r), Some(l)) = (normalize(remote), normalize(local)) else {
-        return false;
-    };
-    let core_r = (r.0, r.1, r.2);
-    let core_l = (l.0, l.1, l.2);
-    if core_r != core_l {
-        return core_r > core_l;
-    }
-    !l.3.is_empty() && r.3.is_empty()
+    matches!((normalize(remote), normalize(local)), (Some(r), Some(l)) if r > l)
 }
 
 /// 向 GitHub 查询 releases，返回版本最高的一个。
@@ -169,15 +111,7 @@ pub fn parse_releases(list: &serde_json::Value) -> Result<Release, String> {
         let Some(key) = normalize(tag) else {
             continue;
         };
-        // 同核心版本里优先正式版（后缀为空），其次才是预发布。
-        let better = match &best {
-            None => true,
-            Some((k, _)) => {
-                let (a, b) = ((key.0, key.1, key.2), (k.0, k.1, k.2));
-                a > b || (a == b && key.3.is_empty())
-            }
-        };
-        if !better {
+        if best.as_ref().is_some_and(|(current, _)| current >= &key) {
             continue;
         }
         let notes = item
@@ -229,17 +163,22 @@ mod tests {
 
     #[test]
     fn normalizes_common_tag_shapes() {
-        assert_eq!(normalize("v1.2.3"), Some((1, 2, 3, String::new())));
-        assert_eq!(normalize("1.2.3"), Some((1, 2, 3, String::new())));
-        assert_eq!(normalize("V1.2"), Some((1, 2, 0, String::new())));
-        assert_eq!(normalize("beta0.0.1"), Some((0, 0, 1, "beta".into())));
-        assert_eq!(normalize("beta 0.0.1"), Some((0, 0, 1, "beta".into())));
-        assert_eq!(normalize("1.2.3-beta.1"), Some((1, 2, 3, "beta.1".into())));
-        assert_eq!(
-            normalize("1.3.1-android.3"),
-            Some((1, 3, 1, "android.3".into()))
-        );
-        assert_eq!(normalize("nonsense"), None);
+        assert_eq!(normalize("v1.2.3"), normalize("1.2.3"));
+        assert_eq!(normalize("V1.2"), normalize("1.2.0"));
+        assert_eq!(normalize("beta 0.0.1"), normalize("0.0.1-beta"));
+        assert_eq!(normalize(APP_VERSION), normalize(env!("CARGO_PKG_VERSION")));
+        assert!(normalize("nonsense").is_none());
+        assert!(normalize("backup2026").is_none());
+        assert!(normalize("1.x").is_none());
+    }
+
+    #[test]
+    fn orders_prereleases_and_ignores_metadata() {
+        assert!(is_newer("1.2.3-beta.10", "1.2.3-beta.2"));
+        assert!(is_newer("1.2.3-rc.1", "beta1.2.3"));
+        assert!(!is_newer("1.2.3+build", "1.2.3"));
+        let list = serde_json::json!([{"tag_name":"1.2.3-beta.1"},{"tag_name":"1.2.3-beta.3"}]);
+        assert_eq!(parse_releases(&list).unwrap().tag, "1.2.3-beta.3");
     }
 
     #[test]

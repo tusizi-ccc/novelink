@@ -191,9 +191,9 @@ impl LibraryPage {
                 50,
             );
             y += m.touch + gap / 2;
-            let bar_h = (m.touch as f32 * 0.92).round() as u32;
+            let bar_h = m.touch;
             let inner_w = width - 2 * m.margin;
-            let cell_gap = (m.margin / 4).max(8);
+            let cell_gap = m.margin / 3;
             let w1 = (inner_w as f32 * 0.56).round() as u32;
             let w2 = (inner_w as f32 * 0.24).round() as u32;
             let w3 = inner_w.saturating_sub(w1 + w2 + cell_gap * 2);
@@ -210,33 +210,19 @@ impl LibraryPage {
                 29,
             );
             let sort_label = ["更新", "点击", "相关"][(self.query.sort as usize).min(2)];
-            let mut ink = Ink {
-                fonts: cx.fonts,
-                glyphs: cx.glyphs,
-                chain: &cx.app.ui_fonts,
-            };
-            widgets::select_button(
-                &mut ink,
+            select_button(
+                cx,
                 frame,
-                &cx.theme,
-                &m,
                 Rect::new(x2, y as i32, w2, bar_h),
                 sort_label,
+                22,
                 !self.loading,
             );
-            cx.hits
-                .add(HitId(22), Rect::new(x2, y as i32, w2, bar_h))
-                .rounded(m.radius)
-                .enabled(!self.loading);
-            let filtered = self.query.provider != crate::api::DEFAULT_PROVIDERS
-                || self.query.novel_type != 0
-                || self.query.level != 0
-                || self.query.translate != 0;
-            button(
+            button_in_rect(
                 cx,
                 frame,
                 Rect::new(x3, y as i32, w3, bar_h),
-                if filtered { "筛选●" } else { "筛选" },
+                "筛选",
                 21,
                 !self.loading,
             );

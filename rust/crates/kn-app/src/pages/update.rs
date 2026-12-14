@@ -1,10 +1,4 @@
-//! 「关于 → 检查更新」：向 Novelink 的 GitHub Releases 查询新版本。
-//!
-//! 只读展示，不自动下载、不自动安装。有更新时给出发布页地址，由用户自己复制或
-//! 交给系统浏览器（Android 上不额外申请权限，也没有静默安装的入口）。
-//!
-//! 入口：我的 → 关于 → 「检查更新」，或启动时的自动检查（`config.update_auto`）。
-
+//! Manual and startup update checks share the same result view.
 use super::*;
 use crate::update::{self, Release};
 use crate::Novelink;
@@ -17,9 +11,11 @@ struct CheckResult(Result<Release, String>);
 
 const HIT_BACK: u32 = 1;
 const HIT_RECHECK: u32 = 2;
+const HIT_RELEASES: u32 = 3;
 
 /// 检查阶段。
 enum Phase {
+    Initial,
     /// 正在查询
     Checking,
     /// 已是最新
@@ -39,7 +35,7 @@ pub struct UpdatePage {
 impl UpdatePage {
     pub fn new() -> Self {
         Self {
-            phase: Phase::Checking,
+            phase: Phase::Initial,
             local: update::APP_VERSION.to_string(),
         }
     }
@@ -53,6 +49,11 @@ impl UpdatePage {
     }
 
     fn start_check(&mut self, cx: &mut Cx<Novelink>) {
+        if cx.app.repo.offline {
+            self.phase = Phase::Failed("当前为离线模式，请先在网络设置中关闭离线模式".into());
+            cx.request_redraw();
+            return;
+        }
         self.phase = Phase::Checking;
         let timeout = std::time::Duration::from_secs(
             cx.app.config.timeout_secs.clamp(5, 30),
@@ -68,9 +69,9 @@ impl Page<Novelink> for UpdatePage {
     }
 
     fn enter(&mut self, cx: &mut Cx<Novelink>, returning: bool) {
-        // 每次进入都重新查询（包括从别的页面返回），版本信息永远是最新的。
-        let _ = returning;
-        self.start_check(cx);
+        if !returning && matches!(self.phase, Phase::Initial) {
+            self.start_check(cx);
+        }
     }
 
     fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
@@ -109,7 +110,7 @@ impl Page<Novelink> for UpdatePage {
             frame,
             card.x + side / 2,
             ty,
-            &format!("来源 {}", update::PROJECT_URL),
+            &ink.fit(&format!("来源 {}", update::PROJECT_URL), m.tiny, (inner - side).max(0) as f32),
             m.tiny,
             theme.muted,
         );
@@ -117,17 +118,8 @@ impl Page<Novelink> for UpdatePage {
 
         // 状态区
         match &self.phase {
-            Phase::Checking => {
-                // 借出蒸汽交给 label（它自己取一次 Ink），所以先释放本地的 ink。
-                drop(ink);
-                label(
-                    cx,
-                    frame,
-                    Rect::new(side, y, inner as u32, (m.body * 2.0) as u32),
-                    "正在检查…",
-                    true,
-                );
-                return;
+            Phase::Initial | Phase::Checking => {
+                ink.text(frame, side, y, "正在检查…", m.body, theme.muted);
             }
             Phase::Current => {
                 ink.text(
@@ -146,19 +138,19 @@ impl Page<Novelink> for UpdatePage {
                 ink.text(frame, side, y, &text, m.small, theme.muted);
                 y += (m.small * 1.6) as i32;
                 let text2 = ink.fit(
-                    &format!("可以稍后重试，或直接访问 {}", update::PROJECT_URL),
+                    "可稍后重试，或点下方按钮查看发布页。",
                     m.tiny,
                     (inner - side) as f32,
                 );
                 ink.text(frame, side, y, &text2, m.tiny, theme.muted);
             }
             Phase::Available(release) => {
-                let tag = release.display_version().to_string();
+                let tag = release.display_version();
                 ink.text(
                     frame,
                     side,
                     y,
-                    &format!("发现新版本 {tag}"),
+                    &ink.fit(&format!("发现新版本 {tag}"), m.body, inner as f32),
                     m.body,
                     theme.foreground,
                 );
@@ -176,47 +168,26 @@ impl Page<Novelink> for UpdatePage {
                 if !release.notes.is_empty() {
                     let line_h = (m.small * 1.35) as i32;
                     let bottom = cx.height as i32 - m.touch as i32 * 2 - side;
-                    for line in release.notes.lines() {
+                    for line in widgets::wrap(&ink, &release.notes, m.small, inner as f32) {
                         if y + line_h > bottom {
                             ink.text(frame, side, y, "…", m.small, theme.muted);
                             break;
                         }
-                        let fitted = ink.fit(line, m.small, inner as f32);
-                        ink.text(frame, side, y, &fitted, m.small, theme.muted);
+                        ink.text(frame, side, y, &line, m.small, theme.muted);
                         y += line_h;
                     }
-                    y += side / 2;
                 }
-                // 下载地址（纯文本，方便长按复制或手抄）
-                let url = ink.fit(
-                    &format!("{}", release.page_url),
-                    m.tiny,
-                    inner as f32,
-                );
-                ink.text(frame, side, y, &url, m.tiny, theme.foreground);
             }
         }
 
-        // 底部按钮：重新检查
-        let btn = Rect::new(
-            m.margin as i32,
-            cx.height as i32 - m.touch as i32 - m.margin as i32,
-            (cx.width - 2 * m.margin) as u32,
-            m.touch,
-        );
-        let enabled = !matches!(self.phase, Phase::Checking);
-        super::button(
-            cx,
-            frame,
-            btn,
-            if matches!(self.phase, Phase::Checking) {
-                "检查中…"
-            } else {
-                "重新检查"
-            },
-            HIT_RECHECK,
-            enabled,
-        );
+        let gap = m.margin as i32 / 2;
+        let width = ((inner - gap) / 2).max(1) as u32;
+        let y = cx.height as i32 - m.touch as i32 - side;
+        let checking = matches!(self.phase, Phase::Initial | Phase::Checking);
+        super::button(cx, frame, Rect::new(side, y, width, m.touch),
+            if checking { "检查中…" } else { "重新检查" }, HIT_RECHECK, !checking);
+        super::button(cx, frame, Rect::new(side + width as i32 + gap, y, width, m.touch),
+            "打开发布页", HIT_RELEASES, true);
     }
 
     fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
@@ -225,6 +196,11 @@ impl Page<Novelink> for UpdatePage {
         }
         match super::hit(cx, event) {
             Some(HIT_BACK) => Transition::Back,
+            Some(HIT_RELEASES) => {
+                #[cfg(target_os = "android")]
+                kn_platform::android::bridge::open_releases();
+                Transition::None
+            }
             Some(HIT_RECHECK) if !matches!(self.phase, Phase::Checking) => {
                 self.start_check(cx);
                 Transition::None

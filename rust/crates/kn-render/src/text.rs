@@ -578,6 +578,60 @@ impl GlyphCache {
         }
     }
 
+    fn cached_glyph(
+        &mut self, fonts: &FontStore, style: &TextStyle, ck: u32, ch: char,
+        size_key: u32, synth: Synth,
+    ) -> Option<&GlyphEntry> {
+        let (font_id, gid) = *self.chars.entry((ck, ch)).or_insert_with(|| {
+            let font_id = fonts.pick_font(&style.fonts, ch);
+            (font_id, fonts.glyph_id(font_id, ch))
+        });
+
+        let thin = synth.weight.clamp(-4, 0);
+        let key = (font_id, gid.to_u32(), size_key, thin);
+        self.tick += 1;
+        let tick = self.tick;
+        if self.map.contains_key(&key) {
+            self.stats.hits += 1;
+        } else {
+            self.stats.misses += 1;
+            let mut entry =
+                Self::rasterize(fonts, font_id, gid, style.size_px, synth.italic, thin);
+            entry.last_used = tick; // 先标记为最新, 免得插入后立刻被淘汰
+            self.bytes_used += entry.byte_size();
+            self.map.insert(key, entry);
+            self.evict_if_needed();
+        }
+        let Some(entry) = self.map.get_mut(&key) else {
+            return None; // max_bytes 小于单个字形时会被立即淘汰
+        };
+        entry.last_used = tick;
+        Some(entry)
+    }
+
+    /// Visible vertical extent relative to the baseline, including fallback fonts.
+    /// Use the same cached masks as draw_text so measuring never rasterizes twice.
+    pub fn ink_y_bounds(&mut self, fonts: &FontStore, style: &TextStyle, text: &str) -> Option<(i32, i32)> {
+        if style.fonts.is_empty() {
+            return None;
+        }
+        let ck = self.chain_id(style.fonts);
+        let key = quantize_size(style.size_px);
+        let (mut top, mut bottom) = (i32::MAX, i32::MIN);
+        for ch in text.chars().map(inline_char) {
+            if is_invisible(ch) || ch.is_whitespace() {
+                continue;
+            }
+            if let Some(g) = self.cached_glyph(fonts, style, ck, ch, key, Synth::default()) {
+                if g.width > 0 && g.height > 0 {
+                    top = top.min(g.top);
+                    bottom = bottom.max(g.top + g.height as i32);
+                }
+            }
+        }
+        (top < bottom).then_some((top, bottom))
+    }
+
     /// 在 (x, baseline_y) 处按样式绘制文字, 颜色 `color`; 返回绘制宽度 (像素)。
     /// x 以 1/64 像素累加 advance 再取整定位每个字形, 与 measure 结果一致。
     pub fn draw_text(
@@ -648,32 +702,9 @@ impl GlyphCache {
                 pen_x_64 += (fonts.advance(font, ch, style.size_px) as f64 * 64.0).round() as i64;
                 continue;
             }
-            let (font_id, gid) = *self.chars.entry((ck, ch)).or_insert_with(|| {
-                let font_id = fonts.pick_font(&style.fonts, ch);
-                (font_id, fonts.glyph_id(font_id, ch))
-            });
-
-            let thin = synth.weight.clamp(-4, 0);
-            let key = (font_id, gid.to_u32(), size_key, thin);
-            self.tick += 1;
-            let tick = self.tick;
-            if self.map.contains_key(&key) {
-                self.stats.hits += 1;
-            } else {
-                self.stats.misses += 1;
-                let mut entry =
-                    Self::rasterize(fonts, font_id, gid, style.size_px, synth.italic, thin);
-                entry.last_used = tick; // 先标记为最新, 免得插入后立刻被淘汰
-                self.bytes_used += entry.byte_size();
-                self.map.insert(key, entry);
-                self.evict_if_needed();
-            }
-            let Some(entry) = self.map.get_mut(&key) else {
-                continue; // max_bytes 小于单个字形时会被立即淘汰
+            let Some(entry) = self.cached_glyph(fonts, style, ck, ch, size_key, synth) else {
+                continue;
             };
-            entry.last_used = tick;
-            let entry = &*entry;
-
             if entry.width > 0 && entry.height > 0 {
                 let px = (pen_x_64 as f64 / 64.0) as f32;
                 let origin_x = px.round() as i32 + entry.left;

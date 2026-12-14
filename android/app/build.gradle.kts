@@ -15,6 +15,10 @@ plugins {
 // rust/target/<target>/release/libnovelink_core.so
 // android/app 的 projectDir 是 <Novelink-Android>/android/app，所以 ../../rust 就是 <Novelink-Android>/rust。
 val novelinkRoot: File = rootProject.projectDir.resolve("..").canonicalFile
+// Read the same workspace version that Cargo provides to the About and Update pages.
+val cargoVersion = novelinkRoot.resolve("rust/Cargo.toml").readLines()
+    .first { it.startsWith("version = ") }.substringAfter('"').substringBefore('"')
+val appVersion = cargoVersion.substringAfter('-', "") + cargoVersion.substringBefore('-')
 val rustTargetDir: File = novelinkRoot.resolve("rust/target")
 
 /** Android ABI 名称 → Rust target triple。 */
@@ -40,8 +44,8 @@ android {
         applicationId = "cc.novelia.novelink"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "beta0.0.1"
+        versionCode = 2
+        versionName = appVersion
 
         // 只打包这两条 ABI；Rust 侧目前也只编这两个 target。
         ndk {
@@ -93,15 +97,7 @@ kotlin {
     }
 }
 
-/**
- * 把 Rust 侧编好的 libnovelink_core.so 搬进 app/src/main/jniLibs/<abi>/。
- *
- * 源文件缺失时**只警告不失败** —— 这样在没有 .so 的机器上也能先单独验证 Kotlin/Gradle 侧
- * （例如 `gradlew :app:compileDebugKotlin` 或产出一个空 APK），Rust 编完后再跑一次即可。
- *
- * 故意写成普通 task（而不是 Copy）：Copy 在没有 source 时会 NO-SOURCE 并跳过整个 action，
- * 那样连警告都打不出来。
- */
+// Sync the selected native libraries before assembling the APK.
 val jniLibsDir: File = layout.projectDirectory.dir("src/main/jniLibs").asFile
 
 val syncRustLibs = tasks.register("syncRustLibs") {
@@ -117,44 +113,18 @@ val syncRustLibs = tasks.register("syncRustLibs") {
     inputs.files(sourceFiles.values)
     outputs.dir(jniLibsDir)
 
-    // 这个 task 极廉价（只是拷贝几个 .so）。强制每次都跑，保证缺库的警告永远可见 ——
-    // 否则输入为空时 Gradle 会判定 UP-TO-DATE，警告就被静默吞掉了。
     outputs.upToDateWhen { false }
 
     doLast {
-        var anyMissing = false
-        var anyCopied = false
-
         packagedAbis.forEach { abi ->
             val rustTarget = abiToRustTarget.getValue(abi)
             val so = rustTargetDir.resolve("$rustTarget/release/$rustLibFileName")
-            if (!so.isFile) {
-                anyMissing = true
-                logger.warn(
-                    "[Novelink] 警告：缺少 $rustLibFileName for $abi —— 预期在 " +
-                        "rust/target/$rustTarget/release/$rustLibFileName。" +
-                        "本次构建不会包含该 ABI 的原生库（构建继续，不失败）。"
-                )
-                // 顺手清掉上一次构建残留的同名 .so，避免打包进过期的库。
-                val stale = jniLibsDir.resolve("$abi/$rustLibFileName")
-                if (stale.exists()) {
-                    stale.delete()
-                    logger.lifecycle("[Novelink] 已移除过期的 $abi/$rustLibFileName")
-                }
-            } else {
-                val destDir = jniLibsDir.resolve(abi)
-                destDir.mkdirs()
-                so.copyTo(destDir.resolve(rustLibFileName), overwrite = true)
-                anyCopied = true
-                logger.lifecycle("[Novelink] $abi <- $so (${so.length()} bytes)")
+            check(so.isFile && so.length() > 0) {
+                "Missing $so. Run scripts/build-android.ps1 -Abi $requestedAbi first."
             }
-        }
-
-        if (anyMissing && !anyCopied) {
-            logger.warn("[Novelink] 没有任何原生库被同步：APK 里不会有 jniLibs（Kotlin 侧仍可编译）。")
-        }
-        if (anyMissing) {
-            logger.warn("[Novelink] 提示：先跑 scripts/build-android.ps1 或 cargo build --release --target <triple> -p kn-app。")
+            val destDir = jniLibsDir.resolve(abi)
+            destDir.mkdirs()
+            so.copyTo(destDir.resolve(rustLibFileName), overwrite = true)
         }
     }
 }

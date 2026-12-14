@@ -11,18 +11,11 @@ Novelink 不是从零开始的项目。它的渲染、排版、EPUB 解析、网
 - 项目：[mmnnwjw/Kindlia](https://github.com/mmnnwjw/Kindlia)
 - 作者：**mmnnwjw**
 - 许可：GPL-3.0-or-later
-- 本项目使用的内容：`kn-app` / `kn-ui` / `kn-render` / `kn-text` / `kn-net` /
-  `kn-platform` / `kn-android` 的 Rust 源代码与架构，以及 Android（Kotlin）外壳、
-  构建脚本与接口契约文档。本项目在其基础上改名为 Novelink、调整版本号、
-  把更新检查接到本仓库的 GitHub Releases，并在此基础上继续开发。
-
-Kindlia 本身最初是把越狱 Kindle 上的原生阅读客户端改造成 Android 原生应用；
-更早的源头是 [KinNovel](https://github.com/mmnnwjw/KinNovel)。这些脉络都值得说明，
-因为它们决定了本项目的整体架构（立即模式渲染、差分重画、Rust 核心 + 平台外壳分层）。
+- [Kindlia](https://github.com/mmnnwjw/Kindlia) 是为 Kindle 开发的 Novelia 阅读客户端，底层复用了同一作者的 [KinNovel](https://github.com/mmnnwjw/KinNovel)。Novelink 从本地 Android 移植版继续开发，保留了上游的 Rust 排版、渲染、EPUB、网络和阅读功能。Android 移植版提供 Kotlin 外壳及 JNI 接口。
 
 **特别感谢 mmnnwjw 选择以 GPL-3.0-or-later 发布 Kindlia。** 正是这个许可让本项目
 可以合法地 fork、改名并继续分发。按 GPL 的要求，本项目同样以 GPL-3.0-or-later
-发布，完整许可文本见仓库根目录的 [`LICENSE`](../LICENSE)。
+发布，完整许可文本见仓库根目录的 [`LICENSE`](LICENSE)。
 
 ### Novelia
 
@@ -32,23 +25,13 @@ Kindlia 本身最初是把越狱 Kindle 上的原生阅读客户端改造成 And
 
 ## 第三方组件与素材
 
-按依赖与素材分别列出。各组件的许可全文随其源码或数据文件一同保留。
+Rust 依赖的版本、项目地址及其声明的许可见 [Android 构建依赖清单](docs/RUST-CREDITS.md)。感谢各项目的贡献者。应用通过 [GitHub Releases API](https://docs.github.com/en/rest/releases) 获取公开版本信息。
 
-| 组件 | 用途 | 许可 |
+| 素材 | 用途 | 来源和许可 |
 | --- | --- | --- |
-| [rustls](https://github.com/rustls/rustls) + [aws-lc-rs](https://github.com/aws/aws-lc-rs) | 纯 Rust TLS，含 ECH 支持 | Apache-2.0 / ISC |
-| [webpki-roots](https://github.com/rustls/webpki-roots) | 根证书集合 | MPL-2.0 |
-| [html5ever](https://github.com/servo/html5ever) / [markup5ever_rcdom](https://github.com/servo/html5ever) | 章节 HTML 解析 | MIT / Apache-2.0 |
-| [skrifa](https://github.com/googlefonts/fontations) | 字体解析与度量 | MIT / Apache-2.0 |
-| [woff2-patched](https://crates.io/crates/woff2-patched) | WOFF2 字体解码 | MIT / Apache-2.0 |
-| [zip](https://github.com/zip-rs/zip) / [roxmltree](https://github.com/RazrFalcon/roxmltree) / [simplecss](https://github.com/RazrFalcon/simplecss) | EPUB 容器、OPF 与 CSS 解析 | MIT / Apache-2.0 |
-| [flate2](https://github.com/rust-lang/flate2) + miniz_oxide | gzip / deflate | MIT / Apache-2.0 |
-| [serde](https://serde.rs) / [serde_json](https://github.com/serde-rs/json) / [toml](https://github.com/toml-rs/toml) | 序列化与配置 | MIT / Apache-2.0 |
-| [jni](https://github.com/jni-rs/jni-rs) | Kotlin ↔ Rust 桥接 | MIT / Apache-2.0 |
-| [GitHub Releases API](https://docs.github.com/en/rest/releases) | 更新检查数据源 | 公开数据，按其服务条款使用 |
-| [LXGW 字体](https://github.com/lxgw/LxgwWenKai)（`KinNovelSymbols.ttf`） | 界面符号字形 | SIL OFL 1.1，见 `rust/crates/kn-app/data/LICENSE-LXGW` |
-| [Noto Emoji](https://github.com/googlefonts/noto-emoji)（`NotoEmoji-subset.ttf`） | Emoji 字形子集 | SIL OFL 1.1，见 `rust/crates/kn-app/data/LICENSE-NotoEmoji` |
-| `no_cover.webp` | 缺省封面回退图 | 权利归原权利人，见 `assets/README.md` |
+| [LXGW Neo XiHei Screen](https://github.com/lxgw/LxgwNeoXiZhi-Screen) 的子集 `KinNovelSymbols.ttf` | 界面符号 | [IPA Font License Agreement v1.0](rust/crates/kn-app/data/LICENSE-LXGW) |
+| [Noto Emoji](https://github.com/googlefonts/noto-emoji)（`NotoEmoji-subset.ttf`） | Emoji 字形子集 | [SIL OFL 1.1](rust/crates/kn-app/data/LICENSE-NotoEmoji) |
+| `no_cover.webp` | 缺省封面回退图 | 权利归原权利人，见 [素材说明](assets/README.md) |
 
 ## Android 平台
 

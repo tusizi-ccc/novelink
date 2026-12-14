@@ -69,6 +69,7 @@ object NovelinkBridge {
     @JvmStatic fun showKeyboard(show: Boolean, text: String, selection: Int, sensitive: Boolean)
     @JvmStatic fun isKeyboardVisible(): Boolean
     @JvmStatic fun utcOffsetSeconds(): Int               // 本地时区相对 UTC 的秒数
+    @JvmStatic fun openReleases()                        // 系统打开固定的项目发布页
     @JvmStatic fun finishApp()                           // Activity.finish()
 }
 ```

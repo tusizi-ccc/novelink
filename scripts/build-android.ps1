@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     构建 Novelink 的 Android 外壳（可选先编 Rust 原生库）。
 

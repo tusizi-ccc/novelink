@@ -1,6 +1,6 @@
 # Novelink Android 外壳（Kotlin + Gradle）
 
-应用版本 **beta0.0.1**（包名 `cc.novelia.novelink`）。
+应用版本 **beta0.0.2**（包名 `cc.novelia.novelink`）。
 
 纯原生 Android 外壳：**只有 Android 框架 API**，没有 Compose / AppCompat / Material / 任何第三方依赖。
 Rust 核心 `libnovelink_core.so` 由 Rust 侧单独编译，这里只负责搬进 `jniLibs` 并打包。
@@ -53,8 +53,7 @@ rust/target/<rust-target>/release/libnovelink_core.so
 | `arm64-v8a` | `aarch64-linux-android` |
 | `x86_64` | `x86_64-linux-android` |
 
-**源文件不存在时只警告、不让构建失败**，所以没有 `.so` 的机器上也能先单独验证 Kotlin/Gradle 侧。
-该任务挂着 `preBuild` 依赖，并且每次都会重新执行，保证缺库警告不被 Gradle 的 UP-TO-DATE 吞掉。
+构建时检查每个目标 ABI 的原生库。缺少文件会中止打包，请先运行完整构建脚本。
 
 ## 一键全流程
 
@@ -80,7 +79,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-android.ps1 
 ```
 app/src/main/java/cc/novelia/novelink/
 ├── NovelinkNative.kt    # Kotlin → Rust，12 个 external fun（逐字对应契约 §1）
-├── NovelinkBridge.kt    # Rust → Kotlin，5 个 @JvmStatic（契约 §2）
+├── NovelinkBridge.kt    # Rust → Kotlin，6 个 @JvmStatic（契约 §2）
 ├── NovelinkView.kt      # 自绘 View：ARGB_8888 Bitmap 通路、触摸、按键
 └── MainActivity.kt     # 生命周期、系统通知栏和键盘避让、隐藏 EditText 承接系统 IME
 ```
@@ -93,6 +92,5 @@ app/src/main/java/cc/novelia/novelink/
 - 返回键、菜单键和 Page Up / Page Down 交给 Rust。音量键保留系统行为。
 - 1dp EditText 承接输入法。API 24–29 由 adjustResize 调整视口，API 30 以上使用 WindowInsets。
 - `showKeyboard` 的 `sensitive` 参数（密码 / 反代密钥）与原生库必须同时更新，否则 JNI 签名不匹配。
-- 版本号同时出现在两处：`app/build.gradle.kts` 的 `versionName`（APK 元数据）
-  与 `rust/crates/kn-app/src/update.rs` 的 `APP_VERSION`（界面显示与更新比较）。
+- 在 `rust/Cargo.toml` 修改工作区版本，APK 的 `versionName` 和应用内版本随之更新。发新版时同时递增 `app/build.gradle.kts` 的 `versionCode`。
 - **图标**：纯 XML vector（`mipmap-anydpi-v26` 自适应 + `mipmap-anydpi` 兜底），不引用任何 png。

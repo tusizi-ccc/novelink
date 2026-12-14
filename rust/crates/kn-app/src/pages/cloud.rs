@@ -79,6 +79,8 @@ pub struct CloudPage {
     page: usize,
     pages: usize,
     rows: usize,
+    // 系统键盘异步收起，提交或返回时 cx.height 可能仍是被键盘压缩后的高度。
+    list_height: u32,
     loading: bool,
     generation: u64,
     notice: String,
@@ -187,6 +189,7 @@ impl CloudPage {
             page: 0,
             pages: 1,
             rows: 6,
+            list_height: 0,
             loading: false,
             generation: 0,
             notice: String::new(),
@@ -240,6 +243,19 @@ impl CloudPage {
             Mode::Comments(..) => "书籍评论",
         }
     }
+    fn discover_rows(&self, cx: &Cx<Novelink>) -> usize {
+        let m = cx.app.metrics;
+        let gap = m.section_gap();
+        let controls = if self.searching {
+            gap + m.touch + gap
+        } else {
+            m.discover_controls_h()
+        };
+        let bottom = if self.tab().is_some() { m.tab_bar_h() } else { 0 };
+        let reserved = m.header_h() + controls + m.pager_h() + bottom;
+        (self.list_height.saturating_sub(reserved) / m.row_h_cover()).max(1) as usize
+    }
+
     fn load(&mut self, cx: &mut Cx<Novelink>) {
         self.load_with_cache(cx, true);
     }
@@ -247,20 +263,8 @@ impl CloudPage {
         if self.loading {
             return;
         }
-        let m = cx.app.metrics;
-        let gap = m.section_gap();
         if matches!(self.mode, Mode::Wenku(..)) {
-            let bar_h = (m.touch as f32 * 0.92).round() as u32;
-            let controls = if self.searching {
-                gap + m.touch + gap
-            } else {
-                gap + m.touch + gap / 2 + bar_h + gap
-            };
-            self.rows = (cx
-                .height
-                .saturating_sub(m.header_h() + controls + m.pager_h() + m.tab_bar_h())
-                / m.row_h_cover())
-            .max(1) as usize;
+            self.rows = self.discover_rows(cx);
         }
         if matches!(self.mode, Mode::History) && !cx.app.repo.api.signed_in() {
             self.loading = false;
@@ -442,9 +446,9 @@ impl Page<Novelink> for CloudPage {
         })
     }
     fn enter(&mut self, cx: &mut Cx<Novelink>, _: bool) {
+        self.list_height = cx.height;
         let m = cx.app.metrics;
         let gap = m.section_gap();
-        let bar_h = (m.touch as f32 * 0.92).round() as u32;
         let controls = match self.mode {
             Mode::Favorites(..) => gap,
             Mode::Rank(..) => gap + m.option_h() + gap,
@@ -459,7 +463,7 @@ impl Page<Novelink> for CloudPage {
                 if self.searching {
                     gap + m.touch + gap
                 } else {
-                    gap + m.touch + gap / 2 + bar_h + gap
+                    m.discover_controls_h()
                 }
             }
             _ => gap + m.touch * 2 + gap,
@@ -477,6 +481,19 @@ impl Page<Novelink> for CloudPage {
         .max(1) as usize;
         self.load(cx);
     }
+    fn on_resize(&mut self, cx: &mut Cx<Novelink>) {
+        if self.editing || !(matches!(self.mode, Mode::Wenku(..))) {
+            return;
+        }
+        self.list_height = cx.height;
+        let rows = self.discover_rows(cx);
+        if rows != self.rows {
+            self.page = self.page.saturating_mul(self.rows) / rows;
+            self.loading = false;
+            self.load(cx);
+        }
+    }
+
     fn wants_backdrop(&self) -> kn_ui::Backdrop {
         self.choice
             .as_ref()

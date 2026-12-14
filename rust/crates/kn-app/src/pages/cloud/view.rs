@@ -210,7 +210,7 @@ impl CloudPage {
             };
             if !self.editing {
                 let inner_w = w - 2 * m.margin;
-                let cell_gap = (m.margin / 4).max(8);
+                let cell_gap = m.margin / 3;
                 let level_w = (inner_w as f32 * 0.34).round() as u32;
                 let bar_w = inner_w.saturating_sub(level_w + cell_gap);
                 search_bar(
@@ -275,9 +275,9 @@ impl CloudPage {
                 60_000,
             );
             let y2 = y + m.touch + gap / 2;
-            let bar_h = (m.touch as f32 * 0.92).round() as u32;
+            let bar_h = m.touch;
             let inner_w = w - 2 * m.margin;
-            let cell_gap = (m.margin / 4).max(8);
+            let cell_gap = m.margin / 3;
             let level_w = (inner_w as f32 * 0.34).round() as u32;
             let bar_w = inner_w.saturating_sub(level_w + cell_gap);
             search_bar(

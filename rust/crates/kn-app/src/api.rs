@@ -151,7 +151,8 @@ impl ApiClient {
     fn gateway_headers(&self) -> Vec<(&str, String)> {
         self.gateway
             .as_ref()
-            .map(|g| vec![("X-Novelink-Key", g.key.clone())])
+            // This header is part of the gateway protocol, independent of the app name.
+            .map(|g| vec![("X-Kindlia-Key", g.key.clone())])
             .unwrap_or_default()
     }
     pub fn configure_session(
@@ -410,4 +411,13 @@ pub fn check_status(r: &http::HttpResponse) -> Result<(), String> {
         let text = String::from_utf8_lossy(&r.body);
         Err(NetError::api(text.chars().take(240).collect::<String>(), r.status as i32).to_string())
     }
+}
+
+#[test]
+fn gateway_protocol_is_independent_of_the_android_app_name() {
+    let mut client = ApiClient::new("https://example.com", 5).unwrap();
+    assert!(client.gateway_headers().is_empty());
+    let key = "test-only-gateway-key";
+    client.configure_gateway(true, "https://proxy.example.com", key).unwrap();
+    assert_eq!(client.gateway_headers(), vec![("X-Kindlia-Key", key.to_owned())]);
 }

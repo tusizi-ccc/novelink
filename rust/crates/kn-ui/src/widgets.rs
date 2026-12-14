@@ -68,15 +68,31 @@ impl<'a> Ink<'a> {
         self.glyphs.draw_text(self.fonts, frame, x as f32, top as f32 + m.ascent, text, &style, color)
     }
 
+    // 字体的行框可能包含不对称留白，且中英文常来自不同字体。
+    // 以实际字形上下边界为准，不改变正文排版的行高和基线。
+    pub(crate) fn centered_baseline(&mut self, rect: Rect, text: &str, size: f32) -> f32 {
+        let style = self.style(size);
+        let (top, bottom) = self.glyphs.ink_y_bounds(self.fonts, &style, text).unwrap_or((0, 0));
+        rect.y as f32 + ((rect.h as i32 - top - bottom) as f32 / 2.0).round()
+    }
+
+    pub(crate) fn at_baseline(&mut self, frame: &mut Bitmap, x: i32, baseline: f32, text: &str, size: f32, color: u8) -> f32 {
+        let style = self.style(size);
+        self.glyphs.draw_text(self.fonts, frame, x as f32, baseline, text, &style, color)
+    }
+
+    /// 左对齐，沿给定行的垂直中线绘制已裁好的单行文本。
+    pub fn text_mid(&mut self, frame: &mut Bitmap, x: i32, row: Rect, text: &str, size: f32, color: u8) {
+        let baseline = self.centered_baseline(row, text, size);
+        self.at_baseline(frame, x, baseline, text, size, color);
+    }
+
     /// 在矩形内水平垂直居中 (超宽时截断加省略号)。
     pub fn text_centered(&mut self, frame: &mut Bitmap, rect: Rect, text: &str, size: f32, color: u8) {
         let style = self.style(size);
         let (fitted, w) = self.fonts.fit_width(text, &style, rect.w as f32);
-        let m = self.fonts.line_metrics(&style);
-        let x = rect.x as f32 + (rect.w as f32 - w) / 2.0;
-        let line_h = m.ascent + m.descent;
-        let baseline = rect.y as f32 + (rect.h as f32 - line_h) / 2.0 + m.ascent;
-        self.glyphs.draw_text(self.fonts, frame, x.round(), baseline.round(), &fitted, &style, color);
+        let x = rect.x + ((rect.w as f32 - w) / 2.0).round() as i32;
+        self.text_mid(frame, x, rect, &fitted, size, color);
     }
 
     /// 截断到 max_width 以内, 超出时末尾加 "…"。
@@ -161,10 +177,7 @@ pub fn header_with_icon(ink: &mut Ink, frame: &mut Bitmap, theme: &Theme, m: &Me
     if !status.is_empty() {
         let w = ink.width(status, m.tiny);
         right -= w + m.margin as f32 / 2.0;
-        let st = TextStyle { fonts: ink.chain, size_px: m.tiny };
-        let lm = ink.fonts.line_metrics(&st);
-        let top = (h as f32 - (lm.ascent + lm.descent)) / 2.0;
-        ink.text(frame, right as i32, top as i32, status, m.tiny, theme.foreground);
+        ink.text_mid(frame, right as i32, bar, status, m.tiny, theme.foreground);
     }
     let side = h as i32 + m.margin as i32;
     let inset = side.max(frame.width() as i32 - right as i32);
@@ -179,6 +192,12 @@ pub fn header_with_icon(ink: &mut Ink, frame: &mut Bitmap, theme: &Theme, m: &Me
 // ---------------------------------------------------------------------------
 
 impl Metrics {
+    /// 发现页的分类与搜索两行等高，翻页前后使用相同的预留高度。
+    pub fn discover_controls_h(&self) -> u32 {
+        let gap = self.section_gap();
+        gap + self.touch * 2 + gap / 2 + gap
+    }
+
     /// 列表行高 (无封面)
     pub fn row_h(&self) -> u32 {
         (self.touch as f32 * 1.35) as u32
@@ -244,9 +263,6 @@ pub fn list_row(ink: &mut Ink, frame: &mut Bitmap, theme: &Theme, m: &Metrics, r
     let mut right = rect.right() - side;
     if !meta.is_empty() {
         let w = ink.width(meta, m.small).ceil() as i32;
-        let lm = (m.small * 1.25) as i32;
-        let y = if subtitle.is_empty() { rect.y + (rect.h as i32 - lm) / 2 } else { rect.y + (rect.h as f32 * 0.16) as i32 };
-        ink.text(frame, right - w, y, meta, m.small, theme.muted);
         right -= w + side / 2;
     }
     let width = (right - rect.x - side).max(0) as f32;
@@ -255,10 +271,14 @@ pub fn list_row(ink: &mut Ink, frame: &mut Bitmap, theme: &Theme, m: &Metrics, r
     let block = if subtitle.is_empty() { title_h } else { title_h + sub_h + (m.small * 0.3) as i32 };
     let top = rect.y + (rect.h as i32 - block) / 2;
     let title = ink.fit(title, m.body, width);
-    ink.text(frame, rect.x + side, top, &title, m.body, theme.foreground);
+    let row = Rect::new(rect.x, top, rect.w, title_h as u32);
+    ink.text_mid(frame, rect.x + side, row, &title, m.body, theme.foreground);
+    if !meta.is_empty() {
+        ink.text_mid(frame, right + side / 2, row, meta, m.small, theme.muted);
+    }
     if !subtitle.is_empty() {
         let subtitle = ink.fit(subtitle, m.small, (rect.right() - side - rect.x - side) as f32);
-        ink.text(frame, rect.x + side, top + title_h + (m.small * 0.3) as i32, &subtitle, m.small, theme.muted);
+        ink.text_mid(frame, rect.x + side, Rect::new(rect.x, top + block - sub_h, rect.w, sub_h as u32), &subtitle, m.small, theme.muted);
     }
     frame.fill_rect(Rect::new(rect.x + side, rect.bottom() - 1, (rect.w as i32 - 2 * side).max(0) as u32, 1), theme.mid);
 }
@@ -308,24 +328,24 @@ pub fn list_row_cover_badged(ink: &mut Ink, frame: &mut Bitmap, theme: &Theme, m
         let inner = (size * 0.4).round() as i32;
         let bw = (ink.width(badge, size).ceil() as i32 + 2 * inner).min((text_w as i32 / 2).max(0));
         // 与书名同一行竖直居中
-        let by = y + (title_h - bh) / 2 - bh / 12;
+        let by = y + (title_h - bh) / 2;
         let r = Rect::new(text_x, by, bw.max(0) as u32, bh as u32);
         frame.rounded_rect(r, (m.radius / 2).max(4), Some(theme.light), None, 0);
-        // 汉字字面偏下, 文字略往上提
-        ink.text_centered(frame, Rect::new(r.x, r.y - bh / 10, r.w, r.h), badge, size, theme.foreground);
+        ink.text_centered(frame, r, badge, size, theme.foreground);
         title_x += bw + inner;
     }
     let fitted_title = ink.fit(title, m.body, (text_x as f32 + text_w - title_x as f32).max(0.0));
-    ink.text(frame, title_x, y, &fitted_title, m.body, theme.foreground);
+    let title_row = Rect::new(text_x, y, text_w as u32, title_h as u32);
+    ink.text_mid(frame, title_x, title_row, &fitted_title, m.body, theme.foreground);
     y += title_h + (m.small * 0.3) as i32;
     if !subtitle.is_empty() {
         let fitted = ink.fit(subtitle, m.small, text_w);
-        ink.text(frame, text_x, y, &fitted, m.small, theme.muted);
+        ink.text_mid(frame, text_x, Rect::new(text_x, y, text_w as u32, sub_h as u32), &fitted, m.small, theme.muted);
         y += sub_h + (m.small * 0.2) as i32;
     }
     if !meta.is_empty() {
         let fitted = ink.fit(meta, m.small, text_w);
-        ink.text(frame, text_x, y, &fitted, m.small, theme.muted);
+        ink.text_mid(frame, text_x, Rect::new(text_x, y, text_w as u32, sub_h as u32), &fitted, m.small, theme.muted);
     }
     frame.fill_rect(Rect::new(rect.x + side, rect.bottom() - 1, (rect.w as i32 - 2 * side).max(0) as u32, 1), theme.mid);
 }
@@ -591,8 +611,7 @@ pub fn search_bar(ink: &mut Ink, frame: &mut Bitmap, hits: &mut Hits, theme: &Th
     } else {
         (ink.fit(placeholder, m.small, text_w), theme.muted)
     };
-    let text_y = rect.y + (rect.h as i32 - (m.small * 1.25) as i32) / 2;
-    ink.text(frame, text_x, text_y, &shown, m.small, color);
+    ink.text_mid(frame, text_x, rect, &shown, m.small, color);
     if has_query {
         let clear_rect = Rect::new(rect.right() - rect.h as i32, rect.y, rect.h, rect.h);
         let x_half = (h * 0.14).max(7.0);
@@ -649,10 +668,9 @@ pub fn slider_row(ink: &mut Ink, frame: &mut Bitmap, hits: &mut Hits, theme: &Th
     let btn = area.h as i32;
     let gap = (m.margin as f32 * 0.5) as i32;
     if label_w > 0 {
-        let text_y = area.y + (btn - (m.small * 1.25) as i32) / 2;
-        ink.text(frame, area.x, text_y, label, m.small, theme.foreground);
+        ink.text_mid(frame, area.x, area, label, m.small, theme.foreground);
         let vw = ink.width(value_text, m.small).ceil() as i32;
-        ink.text(frame, area.x + label_w - gap - vw, text_y, value_text, m.small, theme.muted);
+        ink.text_mid(frame, area.x + label_w - gap - vw, area, value_text, m.small, theme.muted);
     }
     let minus = Rect::new(area.x + label_w, area.y, btn as u32, btn as u32);
     let plus = Rect::new(area.right() - btn, area.y, btn as u32, btn as u32);
@@ -766,4 +784,56 @@ pub fn tip_dialog(ink: &mut Ink, frame: &mut Bitmap, hits: &mut Hits, theme: &Th
         hits.add(id, r).rounded(m.radius);
     }
     rect
+}
+
+#[cfg(all(test, target_os = "android"))]
+mod alignment_tests {
+    use super::*;
+
+    // 用实际栅格像素独立检查中心线，避免仅验证排版本身的计算公式。
+    fn center_twice(frame: &Bitmap, area: Rect, max_gray: u8) -> i32 {
+        let mut rows = (area.y..area.bottom()).filter(|&y| {
+            (area.x..area.right()).any(|x| frame.get(x as u32, y as u32) <= max_gray)
+        });
+        let first = rows.next().expect("missing text");
+        first + rows.last().unwrap_or(first) + 1
+    }
+
+    #[test]
+    fn android_control_and_book_text_alignment() {
+        let mut fonts = FontStore::new();
+        let chain = [fonts.load_file(std::path::Path::new("/system/fonts/NotoSansCJK-Regular.ttc")).unwrap()];
+        let mut glyphs = GlyphCache::new(2 * 1024 * 1024);
+        let mut ink = Ink { fonts: &fonts, glyphs: &mut glyphs, chain: &chain };
+        let theme = Theme::new(false);
+        for (w, h) in [(600, 800), (1072, 1364), (1220, 2520)] {
+            let m = Metrics::for_screen(w, h);
+            let mut frame = Bitmap::new(w, m.row_h_cover(), theme.background);
+            let r = Rect::new(0, 0, w, m.touch);
+            for label in ["筛选", "Web小说", "登录", "R18", "上一页"] {
+                button(&mut ink, &mut frame, &theme, &m, r, label, ButtonStyle::Primary);
+                let mid = center_twice(&frame, r.inflate(-10), 150);
+                assert!((mid - r.h as i32).abs() <= 3, "{label} {w}: {mid}");
+            }
+            for query in ["", "中文测试", "Test123"] {
+                search_bar(&mut ink, &mut frame, &mut Hits::default(), &theme, &m, r, query, "搜索 Web 小说…", HitId(1), HitId(2));
+                let area = Rect::new((r.h * 3 / 4) as i32, 5, w - 2 * r.h, r.h - 10);
+                let mid = center_twice(&frame, area, 180);
+                assert!((mid - r.h as i32).abs() <= 3, "{query} {w}: {mid}");
+            }
+            let row = frame.bounds();
+            for badge in ["连载中", "已完结", "R18", "R18G"] {
+                frame.fill_rect(row, 255);
+                list_row_cover_badged(&mut ink, &mut frame, &theme, &m, row, None, badge, "中文标题", "", "");
+                let x = cover_slot(&m, row).right() + m.margin as i32 / 2;
+                let width = ink.width(badge, m.tiny).ceil() as u32 + 2 * (m.tiny * 0.4).round() as u32;
+                let area = Rect::new(x, 0, width, m.touch);
+                let gray = center_twice(&frame, area, 230);
+                let label = center_twice(&frame, area, 150);
+                let title = center_twice(&frame, Rect::new(area.right(), 0, w - area.right() as u32, m.touch), 150);
+                assert!((gray - label).abs() <= 3 && (label - title).abs() <= 4,
+                    "{badge} {w}: gray={gray} label={label} title={title}");
+            }
+        }
+    }
 }

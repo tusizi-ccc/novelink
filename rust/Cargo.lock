@@ -555,7 +555,7 @@ checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "kn-android"
-version = "0.0.1-beta"
+version = "0.0.2-beta"
 dependencies = [
  "jni",
  "kn-platform",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "kn-net"
-version = "0.0.1-beta"
+version = "0.0.2-beta"
 dependencies = [
  "base64",
  "flate2",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "kn-platform"
-version = "0.0.1-beta"
+version = "0.0.2-beta"
 dependencies = [
  "jni",
  "kn-render",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "kn-render"
-version = "0.0.1-beta"
+version = "0.0.2-beta"
 dependencies = [
  "cc",
  "image-webp",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "kn-text"
-version = "0.0.1-beta"
+version = "0.0.2-beta"
 dependencies = [
  "html5ever",
  "kn-render",
@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "kn-ui"
-version = "0.0.1-beta"
+version = "0.0.2-beta"
 dependencies = [
  "kn-platform",
  "kn-render",
@@ -704,7 +704,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "novelink-app"
-version = "0.0.1-beta"
+version = "0.0.2-beta"
 dependencies = [
  "kn-net",
  "kn-platform",
@@ -714,6 +714,7 @@ dependencies = [
  "libc",
  "log",
  "roxmltree",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -972,6 +973,12 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"

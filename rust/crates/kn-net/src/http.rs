@@ -742,14 +742,14 @@ mod tests {
             100,
             Duration::from_secs(2),
             crate::stream::tls_config(),
-            &[("X-Novelink-Key", "private-fixture-key".into())],
+            &[("X-Kindlia-Key", "private-fixture-key".into())],
         )
         .unwrap();
         assert_eq!(bytes, b"ok");
         assert!(origin_rx
             .recv()
             .unwrap()
-            .contains("X-Novelink-Key: private-fixture-key"));
+            .contains("X-Kindlia-Key: private-fixture-key"));
         assert!(!target_rx.recv().unwrap().contains("private-fixture-key"));
     }
 

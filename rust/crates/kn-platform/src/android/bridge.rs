@@ -29,6 +29,7 @@ struct Bridge {
     show_keyboard: jmethodID,
     is_keyboard_visible: jmethodID,
     utc_offset_seconds: jmethodID,
+    open_releases: jmethodID,
     finish_app: jmethodID,
 }
 
@@ -105,6 +106,7 @@ pub fn init_bridge(env: &mut JNIEnv) -> bool {
         show_keyboard: get_id("showKeyboard", "(ZLjava/lang/String;IZ)V"),
         is_keyboard_visible: get_id("isKeyboardVisible", "()Z"),
         utc_offset_seconds: get_id("utcOffsetSeconds", "()I"),
+        open_releases: get_id("openReleases", "()V"),
         finish_app: get_id("finishApp", "()V"),
     };
     clear_exception(env);
@@ -113,6 +115,7 @@ pub fn init_bridge(env: &mut JNIEnv) -> bool {
         ids.show_keyboard,
         ids.is_keyboard_visible,
         ids.utc_offset_seconds,
+        ids.open_releases,
         ids.finish_app,
     ]
     .iter()
@@ -243,6 +246,10 @@ pub fn is_keyboard_visible() -> bool {
 /// 本地时区相对 UTC 的秒数。
 pub fn utc_offset_seconds() -> i64 {
     call_static("utcOffsetSeconds", &[], Ret::Int, |b| b.utc_offset_seconds).unwrap_or(0)
+}
+
+pub fn open_releases() {
+    call_static("openReleases", &[], Ret::Void, |b| b.open_releases);
 }
 
 /// 结束 Activity。
