@@ -22,7 +22,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8], durable: bool) -> io::Result<()> 
         .ok_or_else(|| io::Error::other("缺少父目录"))?;
     fs::create_dir_all(parent)?;
     let temp = path.with_extension(format!(
-        "tmp-kindlia-{}-{}",
+        "tmp-novelink-{}-{}",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
@@ -67,15 +67,9 @@ pub fn touch(path: &Path) {
     }
 }
 pub fn root_dir() -> PathBuf {
-    std::env::var_os("KINDLIA_HOME")
+    std::env::var_os("NOVELINK_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            if cfg!(target_os = "linux") {
-                PathBuf::from("/mnt/us/extensions/kindlia")
-            } else {
-                PathBuf::from("../local-data")
-            }
-        })
+        .unwrap_or_else(|| PathBuf::from("../local-data"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,19 +79,15 @@ pub struct Config {
     pub gateway_enabled: bool,
     pub gateway_url: String,
     pub gateway_key: String,
-    pub update_auto: bool,
-    pub update_r2_url: String,
     pub timeout_secs: u64,
-    pub strict_tls: bool,
     pub offline: bool,
     pub font_size: u32,
     pub font_weight: i8,
     pub line_spacing: f64,
     pub margin: u32,
     pub reading_mode: ReadingMode,
-    pub landscape: bool,
     pub night: bool,
-    /// 可放入 NotoSansCJKjp-Regular.otf 等日文字体；相对路径基于 KINDLIA_HOME。
+    /// 可放入 NotoSansCJKjp-Regular.otf 等日文字体；相对路径基于 NOVELINK_HOME。
     pub font_paths: Vec<String>,
     pub translation: String,
     pub show_original: bool,
@@ -108,29 +98,19 @@ pub struct Config {
     pub paragraph_spacing: f64,
     pub first_line_indent: bool,
     pub welcome_skipped: bool,
-    pub page_turn_animation: bool,
-    pub swipe_steps: u8,
-    pub full_refresh_every: u8,
     pub prefetch_chapters: bool,
     pub original_size: u16,
     pub original_gray: u8,
-    pub ui_refresh_mode: String,
-    pub page_flash: bool,
-    #[serde(default = "default_true")]
-    pub chapter_start_flash: bool,
-    #[serde(default)]
-    pub image_page_flash: bool,
-    pub landscape_side: String,
-    pub sleep_cover: bool,
-    #[serde(default = "default_sleep_cover_style")]
-    pub sleep_cover_style: String,
     pub operation_tips: bool,
     #[serde(default, deserialize_with = "deserialize_tips_seen")]
     pub tips_seen: Vec<String>,
     pub ignore_japanese: bool,
     pub ignore_ai: bool,
     pub cache_limit_mb: u32,
-    pub lock_pin: String,
+    /// 启动时自动向 GitHub 查询新版本（可在「设置 → 网络」关闭）。
+    pub update_auto: bool,
+    /// 已经提示过、用户也看过的版本标签；同一个版本不再重复弹窗。
+    pub update_skipped: String,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -139,17 +119,13 @@ impl Default for Config {
             gateway_enabled: false,
             gateway_url: String::new(),
             gateway_key: String::new(),
-            update_auto: true,
-            update_r2_url: "https://update1.mmnnwjw.dpdns.org".into(),
             timeout_secs: 30,
-            strict_tls: true,
             offline: false,
             font_size: 48,
             font_weight: 0,
             line_spacing: 1.4,
             margin: 34,
             reading_mode: ReadingMode::Auto,
-            landscape: false,
             night: false,
             font_paths: vec![],
             translation: "auto".into(),
@@ -161,25 +137,16 @@ impl Default for Config {
             paragraph_spacing: 0.1,
             first_line_indent: true,
             welcome_skipped: false,
-            page_turn_animation: true,
-            swipe_steps: 12,
-            full_refresh_every: 6,
             prefetch_chapters: false,
             original_size: 85,
             original_gray: 80,
-            ui_refresh_mode: "smooth".into(),
-            page_flash: false,
-            chapter_start_flash: true,
-            image_page_flash: false,
-            landscape_side: "left".into(),
-            sleep_cover: false,
-            sleep_cover_style: "classic".into(),
             operation_tips: true,
             tips_seen: vec![],
             ignore_japanese: false,
             ignore_ai: false,
             cache_limit_mb: 192,
-            lock_pin: String::new(),
+            update_auto: true,
+            update_skipped: String::new(),
         }
     }
 }
@@ -214,7 +181,24 @@ impl Config {
         config.line_spacing = config.line_spacing.clamp(1.0, 2.0);
         config.paragraph_spacing = config.paragraph_spacing.clamp(0.0, 2.0);
         config.margin = config.margin.clamp(8, 120);
-        config.full_refresh_every = config.full_refresh_every.min(30);
+        // Remove retired keys without dropping unrelated preferences or future extensions.
+        let mut values: toml::Table = toml::from_str(&text).map_err(|e| format!("config.toml: {e}"))?;
+        let mut changed = false;
+        for key in [
+            "lock_pin", "sleep_cover", "sleep_cover_style", "full_refresh_every",
+            "ui_refresh_mode", "page_flash", "chapter_start_flash", "image_page_flash",
+            "page_turn_animation", "swipe_steps", "landscape", "landscape_side",
+            // `update_auto` 现在是有效设置（Novelink 的 GitHub 更新检查），不要再删。
+            "update_r2_url", "strict_tls",
+        ] {
+            changed |= values.remove(key).is_some();
+        }
+        if changed {
+            let migrated = toml::to_string_pretty(&values).map_err(|e| e.to_string())?;
+            if let Err(err) = atomic_write(&root.join("config.toml"), migrated.as_bytes(), true) {
+                log::warn!("[config] could not migrate old settings: {err}");
+            }
+        }
         Ok(config)
     }
     pub fn save(&self, root: &Path) -> Result<(), String> {
@@ -227,14 +211,6 @@ impl Config {
         )
         .map_err(|e| e.to_string())
     }
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_sleep_cover_style() -> String {
-    "classic".into()
 }
 
 fn deserialize_tips_seen<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
@@ -681,5 +657,64 @@ impl Store {
     }
     pub fn clear_search_history(&self) {
         let _ = fs::remove_file(self.data_path("search-history.json"));
+    }
+}
+
+pub fn prune(root: &std::path::Path, limit_mb: u32) {
+    let mut files = vec![];
+    let mut total = 0u64;
+    for ns in std::fs::read_dir(root.join("cache"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        for kind in std::fs::read_dir(ns.path()).into_iter().flatten().flatten() {
+            if matches!(
+                kind.file_name().to_str(),
+                Some("epubs" | "epub-index" | "epub-source")
+            ) {
+                continue;
+            }
+            let mut stack = vec![kind.path()];
+            while let Some(path) = stack.pop() {
+                if let Ok(entries) = std::fs::read_dir(path) {
+                    for e in entries.flatten() {
+                        if let Ok(t) = e.file_type() {
+                            if t.is_dir() {
+                                stack.push(e.path());
+                            } else if t.is_file() {
+                                if let Ok(m) = e.metadata() {
+                                    if e.file_name().to_string_lossy().contains(".tmp-novelink-")
+                                        && m.modified()
+                                            .ok()
+                                            .and_then(|t| t.elapsed().ok())
+                                            .is_some_and(|age| age.as_secs() > 86400)
+                                    {
+                                        let _ = std::fs::remove_file(e.path());
+                                        continue;
+                                    }
+                                    total += m.len();
+                                    files.push((
+                                        m.modified().unwrap_or(std::time::UNIX_EPOCH),
+                                        m.len(),
+                                        e.path(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let max = limit_mb.clamp(64, 1024) as u64 * 1024 * 1024;
+    files.sort_by_key(|f| f.0);
+    for (_, bytes, path) in files {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(bytes);
+        }
     }
 }

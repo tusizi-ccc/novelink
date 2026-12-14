@@ -1,6 +1,65 @@
 use super::*;
 
 impl LibraryPage {
+    /// 搜索框 / 新建收藏夹 / 重命名收藏夹的提交（系统输入法的回车与输入框完成键共用）。
+    fn submit_editor(&mut self, cx: &mut Cx<Novelink>) -> Transition<Novelink> {
+        let text = self.editor.text();
+        self.editing = false;
+        self.editor.finish();
+        if self.creating_folder {
+            self.creating_folder = false;
+            self.pending_action = None;
+            if !text.trim().is_empty() {
+                if cx.app.repo.offline {
+                    self.notice = "离线模式不可修改云端数据".into();
+                } else {
+                    self.generation += 1;
+                    self.loading = true;
+                    let path = format!("user/favored-{}", self.folder_section());
+                    let api = cx.app.repo.api.account_snapshot();
+                    cx.spawn(move || {
+                        FolderMutation(api.mutate(
+                            "POST",
+                            &path,
+                            &serde_json::json!({ "title": text.trim() }),
+                        ))
+                    });
+                }
+            }
+            cx.request_redraw();
+        } else if self.renaming_folder {
+            self.renaming_folder = false;
+            self.pending_action = None;
+            let folder = self.managing_folder.take();
+            if !text.trim().is_empty() {
+                if let Some((path, _)) = folder {
+                    self.generation += 1;
+                    self.loading = false;
+                    if cx.app.repo.offline {
+                        self.notice = "离线模式不可修改云端数据".into();
+                    } else {
+                        self.loading = true;
+                        let api = cx.app.repo.api.account_snapshot();
+                        cx.spawn(move || {
+                            FolderMutation(api.mutate(
+                                "PUT",
+                                &path,
+                                &serde_json::json!({ "title": text.trim() }),
+                            ))
+                        });
+                    }
+                }
+            }
+            cx.request_redraw();
+        } else {
+            self.query.query = text;
+            self.page = 0;
+            cx.app.repo.store.push_search_history(&self.query.query);
+            self.load(cx, true);
+        }
+        Transition::None
+    }
+
     fn folder_section(&self) -> &'static str {
         if self.shelf_source == 2 {
             "wenku"
@@ -27,13 +86,11 @@ impl LibraryPage {
 
     pub(super) fn handle_input(
         &mut self,
-        cx: &mut Cx<Kindlia>,
+        cx: &mut Cx<Novelink>,
         event: &InputEvent,
-    ) -> Transition<Kindlia> {
+    ) -> Transition<Novelink> {
         if let Some((tip, _)) = self.active_tip() {
-            if super::tips::input(cx, event, tip)
-                || (tip.key == "shelf" && super::tips::input(cx, event, &super::tips::SHORTCUTS))
-            {
+            if super::tips::input(cx, event, tip) {
                 return Transition::None;
             }
         }
@@ -52,7 +109,7 @@ impl LibraryPage {
                             self.loading = true;
                             cx.spawn_local(move || ClearResult(store.clear_history()));
                         }
-                        cx.request_redraw(RefreshHint::Ui);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     // 收藏夹切换弹窗 (65)
@@ -70,7 +127,7 @@ impl LibraryPage {
                                 self.load(cx, false);
                             }
                         }
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     // 收藏排序弹窗 (66)
@@ -78,7 +135,7 @@ impl LibraryPage {
                         self.favored_sort = if n == 1 { "create" } else { "update" };
                         self.page = 0;
                         self.load(cx, false);
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     // 收藏夹管理入口弹窗 (67)
@@ -90,7 +147,7 @@ impl LibraryPage {
                             self.pending_action = Some(PendingFolderAction::Create);
                             self.editor.set_max_chars(20);
                             self.editor.set_text("");
-                            cx.request_redraw(RefreshHint::Clean);
+                            cx.request_redraw();
                             return Transition::None;
                         }
                         let mut actions = vec!["new"];
@@ -158,7 +215,7 @@ impl LibraryPage {
                             }
                             _ => {}
                         }
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     // 导出云端收藏夹 (71)
@@ -190,7 +247,7 @@ impl LibraryPage {
                                 ))
                             });
                         }
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     // 书籍长按菜单 (68)
@@ -250,7 +307,7 @@ impl LibraryPage {
                                 ));
                             }
                         }
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     // 选择移动目标收藏夹 (69)
@@ -289,7 +346,7 @@ impl LibraryPage {
                                 }
                             }
                         }
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     // 删除本地缓存 EPUB (72)
@@ -305,7 +362,7 @@ impl LibraryPage {
                                 });
                             }
                         }
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     // 确认移出收藏 (70)
@@ -330,7 +387,7 @@ impl LibraryPage {
                                 }
                             }
                         }
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     if field == usize::MAX - 1 {
@@ -354,7 +411,7 @@ impl LibraryPage {
                         } else {
                             self.managing_folder = None;
                         }
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     if field == usize::MAX - 2 {
@@ -381,7 +438,7 @@ impl LibraryPage {
                                 }
                             }
                         }
-                        cx.request_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     if field == 0 && n == 7 {
@@ -394,7 +451,7 @@ impl LibraryPage {
                     if !self.editing {
                         self.load(cx, true);
                     }
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                 }
                 choice::Event::Cancel => {
                     if *field == usize::MAX - 1 || *field == usize::MAX - 2 {
@@ -404,7 +461,7 @@ impl LibraryPage {
                         self.pending_action = None;
                     }
                     self.picker = None;
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                 }
                 _ => {}
             }
@@ -448,7 +505,7 @@ impl LibraryPage {
                         if id.0 == 65 && self.active_folder != "all" {
                             let title = self.active_folder_title();
                             self.open_folder_actions(self.active_folder.clone(), title);
-                            cx.request_redraw(RefreshHint::Ui);
+                            cx.request_redraw();
                             return Transition::None;
                         }
                         if (200..1000).contains(&id.0) {
@@ -461,7 +518,7 @@ impl LibraryPage {
                                     let title =
                                         folder["title"].as_str().unwrap_or("收藏夹").to_owned();
                                     self.open_folder_actions(folder_id, title);
-                                    cx.request_redraw(RefreshHint::Ui);
+                                    cx.request_redraw();
                                 }
                                 return Transition::None;
                             }
@@ -482,7 +539,7 @@ impl LibraryPage {
                                             Some(0),
                                         ),
                                     ));
-                                    cx.request_redraw(RefreshHint::Ui);
+                                    cx.request_redraw();
                                 }
                                 return Transition::None;
                             }
@@ -500,7 +557,7 @@ impl LibraryPage {
                                             None,
                                         ),
                                     ));
-                                    cx.request_redraw(RefreshHint::Ui);
+                                    cx.request_redraw();
                                 }
                                 return Transition::None;
                             }
@@ -516,6 +573,15 @@ impl LibraryPage {
             }
         }
         if self.editing {
+            // 系统输入法事件：文本整体替换 / 回车提交 / 退格等
+            if let Some(ev) = kn_ui::keyboard::editor_input(&mut self.editor, event) {
+                match ev {
+                    EditorEvent::Submit => return self.submit_editor(cx),
+                    EditorEvent::Edited => cx.request_redraw(),
+                    EditorEvent::None => {}
+                }
+                return Transition::None;
+            }
             if (self.renaming_folder || self.creating_folder)
                 && matches!(hit(cx, event), Some(1) | Some(25))
             {
@@ -525,17 +591,19 @@ impl LibraryPage {
                 self.managing_folder = None;
                 self.pending_action = None;
                 self.editor.set_text("");
-                cx.request_redraw(RefreshHint::Clean);
+                self.editor.finish();
+                cx.request_redraw();
                 return Transition::None;
             }
             if let Some(h) = hit(cx, event) {
                 if h == 420 {
                     cx.app.repo.store.clear_search_history();
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                     return Transition::None;
                 }
                 if (400..410).contains(&h) {
                     if let Some(term) = cx.app.repo.store.search_history().get((h - 400) as usize) {
+                        self.editor.finish();
                         self.editor.set_text(term);
                         self.editing = false;
                         self.query.query = term.clone();
@@ -556,62 +624,8 @@ impl LibraryPage {
                     .filter(|id| self.editor.owns(*id))
                 {
                     match self.editor.on_gesture(id, g.kind) {
-                        EditorEvent::Submit => {
-                            let text = self.editor.text();
-                            self.editing = false;
-                            if self.creating_folder {
-                                self.creating_folder = false;
-                                self.pending_action = None;
-                                if !text.trim().is_empty() {
-                                    if cx.app.repo.offline {
-                                        self.notice = "离线模式不可修改云端数据".into();
-                                    } else {
-                                        self.generation += 1;
-                                        self.loading = true;
-                                        let path = format!("user/favored-{}", self.folder_section());
-                                        let api = cx.app.repo.api.account_snapshot();
-                                        cx.spawn(move || {
-                                            FolderMutation(api.mutate(
-                                                "POST",
-                                                &path,
-                                                &serde_json::json!({ "title": text.trim() }),
-                                            ))
-                                        });
-                                    }
-                                }
-                                cx.request_redraw(RefreshHint::Ui);
-                            } else if self.renaming_folder {
-                                self.renaming_folder = false;
-                                self.pending_action = None;
-                                let folder = self.managing_folder.take();
-                                if !text.trim().is_empty() {
-                                    if let Some((path, _)) = folder {
-                                        self.generation += 1;
-                                        self.loading = false;
-                                        if cx.app.repo.offline {
-                                            self.notice = "离线模式不可修改云端数据".into();
-                                        } else {
-                                            self.loading = true;
-                                            let api = cx.app.repo.api.account_snapshot();
-                                            cx.spawn(move || {
-                                                FolderMutation(api.mutate(
-                                                    "PUT",
-                                                    &path,
-                                                    &serde_json::json!({ "title": text.trim() }),
-                                                ))
-                                            });
-                                        }
-                                    }
-                                }
-                                cx.request_redraw(RefreshHint::Ui);
-                            } else {
-                                self.query.query = text;
-                                self.page = 0;
-                                cx.app.repo.store.push_search_history(&self.query.query);
-                                self.load(cx, true);
-                            }
-                        }
-                        EditorEvent::Edited => cx.request_redraw(RefreshHint::Ui),
+                        EditorEvent::Submit => return self.submit_editor(cx),
+                        EditorEvent::Edited => cx.request_redraw(),
                         _ => {}
                     }
                     return Transition::None;
@@ -638,12 +652,12 @@ impl LibraryPage {
                     self.editor.finish();
                     self.query.query = self.editor.text();
                     self.editing = false;
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                     return Transition::None;
                 }
             }
         }
-        if !self.local && !self.return_on_close {
+        if !self.local && !self.return_on_close && !(self.searching && super::back_pressed(event)) {
             if let Some(t) = tab_input(
                 cx,
                 event,
@@ -719,7 +733,7 @@ impl LibraryPage {
                         .map(|i| i + 1)
                 };
                 self.picker = Some((65, choice::Choice::new("选择收藏夹", options, selected)));
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(66) if !self.history && !self.local && !self.discover => {
                 self.picker = Some((
@@ -730,7 +744,7 @@ impl LibraryPage {
                         Some(usize::from(self.favored_sort == "create")),
                     ),
                 ));
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(67) if !self.history && !self.local && !self.discover => {
                 let mut options = vec!["新建收藏夹".to_owned()];
@@ -745,7 +759,7 @@ impl LibraryPage {
                 options.push("导出收藏夹…".to_owned());
                 options.push("取消".to_owned());
                 self.picker = Some((67, choice::Choice::new("收藏夹管理", options, None)));
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(29) if self.discover => {
                 self.query.query.clear();
@@ -757,6 +771,7 @@ impl LibraryPage {
             Some(101) => return Transition::Root(Box::new(Self::discover())),
             Some(102) => return Transition::Root(Box::new(SettingsPage::new(cx.app))),
             Some(1) if self.searching => {
+                self.editor.finish();
                 if self.return_on_close {
                     return Transition::Back;
                 }
@@ -770,13 +785,13 @@ impl LibraryPage {
                 let field = (id - 71) as usize;
                 let (name, options, selected) = filters::options(field, &self.query);
                 self.picker = Some((field, choice::Choice::new(&name, options, Some(selected))));
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(20) => {
                 self.searching = true;
                 self.editing = true;
                 self.editor.set_text(&self.query.query);
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(29) if self.searching || self.discover => {
                 self.query.query.clear();
@@ -793,17 +808,18 @@ impl LibraryPage {
             }
             Some(24) => return Transition::Exit,
             Some(25) => {
+                self.editor.finish();
                 self.editing = false;
                 self.renaming_folder = false;
                 self.creating_folder = false;
                 self.managing_folder = None;
                 self.pending_action = None;
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(2) if self.page > 0 && !self.loading => {
                 self.page -= 1;
                 if self.folder_view {
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 } else {
                     self.load(cx, false);
                 }
@@ -811,7 +827,7 @@ impl LibraryPage {
             Some(3) if self.page + 1 < self.pages && !self.loading => {
                 self.page += 1;
                 if self.folder_view {
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 } else {
                     self.load(cx, false);
                 }

@@ -1,8 +1,8 @@
 use super::*;
-use crate::{model::NovelKey, Kindlia};
+use crate::{model::NovelKey, Novelink};
 use kn_platform::{GestureKind, InputEvent};
 use kn_render::{Bitmap, Point, Rect};
-use kn_ui::{Cx, Page, PageId, RefreshHint, Transition};
+use kn_ui::{Cx, Page, PageId, Transition};
 pub struct BookmarksPage {
     key: NovelKey,
     from_catalog: bool,
@@ -31,11 +31,11 @@ impl BookmarksPage {
         }
     }
 }
-impl Page<Kindlia> for BookmarksPage {
+impl Page<Novelink> for BookmarksPage {
     fn id(&self) -> PageId {
         PageId(55)
     }
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, _: bool) {
+    fn enter(&mut self, cx: &mut Cx<Novelink>, _: bool) {
         self.items = cx.app.repo.store.bookmarks(&self.key);
         let store = &cx.app.repo.store;
         let novel = store.read_cache::<crate::model::Novel>("novels", &self.key);
@@ -88,7 +88,7 @@ impl Page<Kindlia> for BookmarksPage {
             c.set_backdrop(b);
         }
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, f: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, f: &mut Bitmap) {
         if let Some((_, c)) = &mut self.confirm {
             c.render(cx, f);
             return;
@@ -168,7 +168,7 @@ impl Page<Kindlia> for BookmarksPage {
         );
         tips::show(cx, f, &tips::BOOKMARKS, self.confirm.is_none());
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, e: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, e: &InputEvent) -> Transition<Novelink> {
         if tips::input(cx, e, &tips::BOOKMARKS) {
             return Transition::None;
         }
@@ -194,7 +194,7 @@ impl Page<Kindlia> for BookmarksPage {
                 choice::Event::Selected(_) | choice::Event::Cancel => self.confirm = None,
                 _ => {}
             }
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
             return Transition::None;
         }
         if let InputEvent::Gesture(g) = e {
@@ -214,7 +214,7 @@ impl Page<Kindlia> for BookmarksPage {
                             choice::Choice::new("删除这条书签？", ["取消", "删除"], Some(0)),
                         ));
                     }
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                     return Transition::None;
                 }
             }
@@ -241,7 +241,7 @@ impl Page<Kindlia> for BookmarksPage {
             }
             _ => {}
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
         Transition::None
     }
 }

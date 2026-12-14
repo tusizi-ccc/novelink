@@ -125,24 +125,3 @@ pub fn migrate(source: &Path, target: &Path) -> Result<usize, String> {
         .map_err(|e| e.to_string())?;
     Ok(count)
 }
-pub fn device(root: &Path) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    if root == Path::new("/mnt/us/extensions/kindlia") {
-        let moved = migrate(Path::new("/mnt/us/kindlia"), root)?;
-        if moved > 0 {
-            log::info!("[migration] relocated {moved} entries into application directory");
-        }
-        let old = Path::new("/mnt/us/kindlia-backups");
-        if old.exists() {
-            let destination = root.join("backups/legacy");
-            fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
-            if destination.exists() {
-                migrate(old, &destination)?;
-            } else {
-                fs::rename(old, destination).map_err(|e| e.to_string())?;
-            }
-        }
-    }
-    let _ = root;
-    Ok(())
-}

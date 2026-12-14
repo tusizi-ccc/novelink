@@ -7,7 +7,7 @@ use rustls::ClientConfig;
 use crate::error::NetError;
 use crate::stream::NetStream;
 
-pub const USER_AGENT: &str = concat!("Kindlia/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("Novelink/", env!("CARGO_PKG_VERSION"));
 
 /// Wi-Fi sleep invalidates idle TCP/TLS sessions even when monotonic idle time barely advances.
 pub fn clear_idle_connections() {
@@ -473,16 +473,6 @@ pub fn split_url(url: &str) -> Result<(String, String), NetError> {
     }
 }
 
-/// 读响应: (状态码, 头, 正文)。正文按 chunked / Content-Length / 读到关闭 三种方式, 都受 limit 约束。
-#[cfg(test)]
-fn read_response(
-    stream: &mut NetStream,
-    limit: usize,
-    progress: &mut dyn FnMut(usize, Option<usize>) -> bool,
-) -> Result<(u16, Vec<(String, String)>, Vec<u8>), NetError> {
-    read_response_capture(stream, limit, progress, &mut None)
-}
-
 // 仅保留有 Content-Length 的未完成正文；调用者仍须校验状态、范围和实体标识。
 fn read_response_capture(
     stream: &mut NetStream,
@@ -701,7 +691,7 @@ mod tests {
                 &server,
                 100,
                 Duration::from_secs(2),
-                crate::stream::tls_config(true)
+                crate::stream::tls_config()
             )
             .unwrap(),
             b"abcdefgh"
@@ -722,7 +712,7 @@ mod tests {
                 &server,
                 100,
                 Duration::from_secs(2),
-                crate::stream::tls_config(true)
+                crate::stream::tls_config()
             )
             .unwrap(),
             b"NEW!"
@@ -735,7 +725,7 @@ mod tests {
             &server,
             100,
             Duration::from_secs(2),
-            crate::stream::tls_config(true)
+            crate::stream::tls_config()
         )
         .is_err());
     }
@@ -751,15 +741,15 @@ mod tests {
             &origin,
             100,
             Duration::from_secs(2),
-            crate::stream::tls_config(true),
-            &[("X-Kindlia-Key", "private-fixture-key".into())],
+            crate::stream::tls_config(),
+            &[("X-Novelink-Key", "private-fixture-key".into())],
         )
         .unwrap();
         assert_eq!(bytes, b"ok");
         assert!(origin_rx
             .recv()
             .unwrap()
-            .contains("X-Kindlia-Key: private-fixture-key"));
+            .contains("X-Novelink-Key: private-fixture-key"));
         assert!(!target_rx.recv().unwrap().contains("private-fixture-key"));
     }
 
@@ -901,7 +891,7 @@ mod tests {
     }
 
     fn tls() -> Arc<ClientConfig> {
-        crate::stream::tls_config(true)
+        crate::stream::tls_config()
     }
 
     #[test]

@@ -1,9 +1,9 @@
-//! Opt-in offline sampling with real fonts and reader code. No Kindle display/input access.
-use kindlia_app::{
+//! Offline performance sampling with real fonts and reader code.
+use novelink_app::{
     epub,
     pages::reader::ReaderPage,
     store::{Config, Store},
-    Kindlia,
+    Novelink,
 };
 use std::{
     path::{Path, PathBuf},
@@ -15,12 +15,11 @@ fn ms(at: Instant) -> f64 {
 pub(super) fn run(path: &str, root: PathBuf, mut config: Config) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     config.offline = true;
-    config.landscape = false;
     let store = Store::new(root.clone(), &config.api_base_url);
     let at = Instant::now();
     let key = epub::import(
         &store,
-        &("profile", kindlia_app::model::digest(&bytes)),
+        &("profile", novelink_app::model::digest(&bytes)),
         &bytes,
         Path::new(path)
             .file_name()
@@ -89,14 +88,13 @@ pub(super) fn run(path: &str, root: PathBuf, mut config: Config) -> Result<(), S
     let paginate_ms = ms(at);
     drop(measure);
     drop(paginator);
-    let app = Kindlia::new(
+    let app = Novelink::new(
         root,
         config,
         chain,
         1236,
         1648,
         300,
-        kn_platform::Frontlight::detect(None),
     )?;
     let mut ui = kn_ui::Headless::new(app, fonts, 1236, 1648).map_err(|e| e.to_string())?;
     ui.push(Box::new(ReaderPage::new(

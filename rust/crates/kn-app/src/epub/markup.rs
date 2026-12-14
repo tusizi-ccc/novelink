@@ -294,7 +294,7 @@ pub(super) fn prepare(
                             }
                             for id in links {
                                 notes.push_str(&format!(
-                                    "<aside id=\"kindlia-external-note-{id}\">{}</aside>",
+                                    "<aside id=\"novelink-external-note-{id}\">{}</aside>",
                                     escape(&text)
                                 ));
                                 found.insert(id);
@@ -307,7 +307,7 @@ pub(super) fn prepare(
     }
     for (range, id) in note_links {
         if found.contains(&id) {
-            edits.push((range, format!("#kindlia-external-note-{id}")));
+            edits.push((range, format!("#novelink-external-note-{id}")));
         }
     }
     // Stitch source slices once: repeated replace_range would move O(nodes × bytes).

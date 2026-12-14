@@ -7,8 +7,6 @@ pub mod detail;
 pub mod filters;
 pub mod formatted;
 pub mod library;
-pub mod light;
-pub mod lock;
 pub mod login;
 pub mod me;
 pub mod tips;
@@ -20,7 +18,7 @@ pub mod storage;
 pub mod text;
 pub mod update;
 
-use crate::Kindlia;
+use crate::Novelink;
 use kn_platform::{GestureKind, InputEvent};
 use kn_render::{Bitmap, Rect};
 use kn_ui::{
@@ -28,7 +26,13 @@ use kn_ui::{
     Cx, HitId,
 };
 
-pub fn hit(cx: &Cx<Kindlia>, event: &InputEvent) -> Option<u32> {
+pub fn back_pressed(event: &InputEvent) -> bool {
+    matches!(event, InputEvent::Key { code: kn_platform::KeyCode::Back, pressed: true })
+}
+
+pub fn hit(cx: &Cx<Novelink>, event: &InputEvent) -> Option<u32> {
+    // 标准页面和选择框约定 1 为返回或取消，保持与触摸相同的校验。
+    if back_pressed(event) { return Some(1); }
     if let InputEvent::Gesture(g) = event {
         if g.kind == GestureKind::Tap {
             return cx
@@ -42,7 +46,7 @@ pub fn hit(cx: &Cx<Kindlia>, event: &InputEvent) -> Option<u32> {
     }
     None
 }
-pub fn header(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, title: &str, back: bool) {
+pub fn header(cx: &mut Cx<Novelink>, frame: &mut Bitmap, title: &str, back: bool) {
     let m = cx.app.metrics;
     let mut ink = Ink {
         fonts: cx.fonts,
@@ -55,7 +59,7 @@ pub fn header(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, title: &str, back: bool)
         &cx.theme,
         &m,
         title,
-        &status_text(),
+        "",
         back,
         false,
     );
@@ -66,7 +70,7 @@ pub fn header(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, title: &str, back: bool)
     }
 }
 pub const TAB_BASE: u32 = 900_000;
-pub fn draw_tabs(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, active: usize) {
+pub fn draw_tabs(cx: &mut Cx<Novelink>, frame: &mut Bitmap, active: usize) {
     let mut ink = Ink {
         fonts: cx.fonts,
         glyphs: cx.glyphs,
@@ -84,10 +88,13 @@ pub fn draw_tabs(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, active: usize) {
     );
 }
 pub fn tab_input(
-    cx: &Cx<Kindlia>,
+    cx: &Cx<Novelink>,
     event: &InputEvent,
     active: usize,
-) -> Option<kn_ui::Transition<Kindlia>> {
+) -> Option<kn_ui::Transition<Novelink>> {
+    if back_pressed(event) {
+        return Some(if active == 0 { kn_ui::Transition::Exit } else { kn_ui::Transition::Home });
+    }
     let id = hit(cx, event)?;
     let i = id.checked_sub(TAB_BASE)? as usize;
     if i > 3 {
@@ -104,48 +111,7 @@ pub fn tab_input(
         })
     })
 }
-pub fn status_text() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    let minute = (now + crate::tz::local_utc_offset_secs(now)).rem_euclid(86400) / 60;
-    let mut s = format!("{:02}:{:02}", minute / 60, minute % 60);
-    if let Some(level) = battery_level() {
-        s.push_str(&format!(" · {level}%"));
-    }
-    s
-}
-// KinNovel 的电源节点遍历：Kindle 不保证节点名为 battery。
-fn battery_level() -> Option<u32> {
-    use std::{
-        sync::{Mutex, OnceLock},
-        time::{Duration, Instant},
-    };
-    static CACHE: OnceLock<Mutex<Option<(Instant, Option<u32>)>>> = OnceLock::new();
-    let mut cached = CACHE.get_or_init(|| Mutex::new(None)).lock().ok()?;
-    if let Some((at, level)) = *cached {
-        if at.elapsed() < Duration::from_secs(60) {
-            return level;
-        }
-    }
-    let level = read_battery_level();
-    *cached = Some((Instant::now(), level));
-    level
-}
-fn read_battery_level() -> Option<u32> {
-    for entry in std::fs::read_dir("/sys/class/power_supply").ok()?.flatten() {
-        if let Ok(text) = std::fs::read_to_string(entry.path().join("capacity")) {
-            if let Ok(v) = text.trim().parse::<u32>() {
-                if v <= 100 {
-                    return Some(v);
-                }
-            }
-        }
-    }
-    None
-}
-pub fn search_header(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, title: &str, back: bool, id: u32) {
+pub fn search_header(cx: &mut Cx<Novelink>, frame: &mut Bitmap, title: &str, back: bool, id: u32) {
     let m = cx.app.metrics;
     let mut ink = Ink {
         fonts: cx.fonts,
@@ -158,7 +124,7 @@ pub fn search_header(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, title: &str, back
         &cx.theme,
         &m,
         title,
-        &status_text(),
+        "",
         back,
         Some(widgets::HeaderIcon::Search),
     );
@@ -188,7 +154,7 @@ fn control_rect(width: u32, margin: u32, rect: Rect) -> Rect {
 }
 
 pub fn selected_button(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     rect: Rect,
     text: &str,
@@ -218,7 +184,7 @@ pub fn selected_button(
         .add(HitId(id), control_rect(cx.width, m.margin, rect))
         .rounded(m.radius);
 }
-pub fn label(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, rect: Rect, text: &str, muted: bool) {
+pub fn label(cx: &mut Cx<Novelink>, frame: &mut Bitmap, rect: Rect, text: &str, muted: bool) {
     let mut ink = Ink {
         fonts: cx.fonts,
         glyphs: cx.glyphs,
@@ -237,7 +203,7 @@ pub fn label(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, rect: Rect, text: &str, m
     );
 }
 pub fn option_button(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     rect: Rect,
     title: &str,
@@ -264,7 +230,7 @@ pub fn option_button(
     );
 }
 pub fn button(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     rect: Rect,
     text: &str,
@@ -296,7 +262,7 @@ pub fn button(
         .rounded(m.radius);
 }
 pub fn row(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     rect: Rect,
     title: &str,
@@ -336,7 +302,7 @@ pub fn row(
     }
 }
 pub fn select_button(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     rect: Rect,
     label: &str,
@@ -354,7 +320,7 @@ pub fn select_button(
     cx.hits.add(HitId(id), r).rounded(m.radius).enabled(enabled);
 }
 pub fn search_bar(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     rect: Rect,
     query: &str,
@@ -383,7 +349,7 @@ pub fn search_bar(
     );
 }
 pub fn draw_search_history(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     area: Rect,
     history: &[String],
@@ -435,7 +401,7 @@ pub fn draw_search_history(
         x += chip.w as i32 + gap;
     }
 }
-pub fn pager(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, page: usize, pages: usize, bottom: u32) {
+pub fn pager(cx: &mut Cx<Novelink>, frame: &mut Bitmap, page: usize, pages: usize, bottom: u32) {
     if pages <= 1 {
         return;
     }
@@ -468,8 +434,10 @@ pub fn pager(cx: &mut Cx<Kindlia>, frame: &mut Bitmap, page: usize, pages: usize
 pub mod image;
 
 /// Start-coordinate taps and list swipes share the same guarded page actions.
-pub fn page_hit(cx: &Cx<Kindlia>, event: &InputEvent) -> Option<u32> {
+pub fn page_hit(cx: &Cx<Novelink>, event: &InputEvent) -> Option<u32> {
     match event {
+        InputEvent::Key { code: kn_platform::KeyCode::PageBack, pressed: true } => Some(2),
+        InputEvent::Key { code: kn_platform::KeyCode::PageForward, pressed: true } => Some(3),
         InputEvent::Gesture(g) => match g.kind {
             GestureKind::SwipeLeft | GestureKind::SwipeUp => Some(3),
             GestureKind::SwipeRight | GestureKind::SwipeDown => Some(2),
@@ -483,7 +451,7 @@ pub fn is_root_page(id: kn_ui::PageId) -> bool {
 }
 
 pub fn state_message(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     area: Rect,
     text: &str,
@@ -507,7 +475,7 @@ pub fn state_message(
 }
 
 pub fn folder_row(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     rect: Rect,
     title: &str,

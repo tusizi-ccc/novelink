@@ -5,9 +5,9 @@ use crate::{
     paragraphs,
     repository::Loaded,
     store::Progress,
-    Kindlia,
+    Novelink,
 };
-use kn_platform::{GestureKind, InputEvent, KeyCode, LightProp};
+use kn_platform::{GestureKind, InputEvent, KeyCode};
 use kn_render::{Bitmap, FontId, Rect, Synth, TextStyle};
 use kn_text::{Block, FontMeasure, LayoutParams, PageItem, Paginator, WidthCache};
 use kn_text::{Inline, RichLine};
@@ -15,7 +15,7 @@ use kn_ui::{
     widgets::{self, ButtonStyle, Ink},
     HitId,
 };
-use kn_ui::{Cx, Orientation, Page, PageId, RefreshHint, Transition};
+use kn_ui::{Cx, Page, PageId, Transition};
 use std::{
     any::Any,
     collections::{HashMap, HashSet},
@@ -53,7 +53,7 @@ fn text_signature(c: &crate::store::Config) -> String {
         c.original_gray
     )
 }
-fn page_signature(cx: &Cx<Kindlia>) -> String {
+fn page_signature(cx: &Cx<Novelink>) -> String {
     let c = &cx.app.config;
     crate::model::digest(&(
         text_signature(c),
@@ -65,54 +65,12 @@ fn page_signature(cx: &Cx<Kindlia>) -> String {
         &c.reader_font,
         c.paragraph_spacing,
         c.first_line_indent,
-        c.landscape,
-        &c.landscape_side,
     ))
 }
 enum ImageSlot {
     Loading,
     Ready(Bitmap),
     Failed(std::time::Instant),
-}
-
-/// 最近一次提交的可见插图, 与预取、正文位图缓存和时钟重绘分开记录。
-#[derive(Clone, Debug, PartialEq)]
-struct ImageFrame {
-    page: (String, u64, usize, u32, u32),
-    images: Vec<(Rect, String, u64)>,
-    coverage: f32,
-}
-
-impl ImageFrame {
-    fn needs_clean(&self, shown: Option<&Self>) -> bool {
-        let changed = shown != Some(self);
-        let previous = shown.map_or(0.0, |s| s.coverage);
-        changed && (self.coverage >= 0.075 || (self.coverage - previous).abs() >= 0.075)
-    }
-}
-
-/// 按横向条带求矩形并集面积, 不把重叠图片计算两次。
-fn image_area(rects: &[Rect]) -> u64 {
-    let mut xs: Vec<_> = rects.iter().flat_map(|r| [r.x, r.right()]).collect();
-    xs.sort_unstable();
-    xs.dedup();
-    xs.windows(2)
-        .map(|x| {
-            let mut spans: Vec<_> = rects
-                .iter()
-                .filter(|r| r.x < x[1] && r.right() > x[0])
-                .map(|r| (r.y, r.bottom()))
-                .collect();
-            spans.sort_unstable();
-            let mut bottom = i32::MIN;
-            let mut height = 0u64;
-            for (y, end) in spans {
-                height += (end - y.max(bottom)).max(0) as u64;
-                bottom = bottom.max(end);
-            }
-            (x[1] - x[0]) as u64 * height
-        })
-        .sum()
 }
 
 pub struct ReaderPage {
@@ -123,7 +81,6 @@ pub struct ReaderPage {
     font_name: String,
     font_loading: Option<String>,
     document: Option<kn_text::Document>,
-    chrome_rects: Vec<Rect>,
     track: Rect,
     config_signature: String,
     text_signature: String,
@@ -144,11 +101,6 @@ pub struct ReaderPage {
     layout: Option<LayoutParams>,
     target: Option<(String, usize)>,
     images: HashMap<String, ImageSlot>,
-    image_versions: HashMap<String, u64>,
-    drawn_images: Option<ImageFrame>,
-    shown_images: Option<ImageFrame>,
-    chapter_start_flash: bool,
-    image_page_flash: bool,
     loading: bool,
     load_started: Option<std::time::Instant>,
     progress_store: Option<crate::store::Store>,
@@ -163,7 +115,7 @@ pub struct ReaderPage {
     choice: Option<(u8, super::choice::Choice)>,
 }
 impl ReaderPage {
-    fn supports_translation_menu(&self, cx: &Cx<Kindlia>) -> bool {
+    fn supports_translation_menu(&self, cx: &Cx<Novelink>) -> bool {
         self.key.provider_id != "epub"
             || cx
                 .app
@@ -172,7 +124,7 @@ impl ReaderPage {
                 .read_cache::<serde_json::Value>("epub-source", &self.key)
                 .is_some_and(|v| !v["human"].as_bool().unwrap_or(true))
     }
-    fn reload_mt_epub(&mut self, cx: &mut Cx<Kindlia>) -> bool {
+    fn reload_mt_epub(&mut self, cx: &mut Cx<Novelink>) -> bool {
         let Some(source) = cx
             .app
             .repo
@@ -200,7 +152,7 @@ impl ReaderPage {
         });
         true
     }
-    fn stats_book(&mut self, cx: &Cx<Kindlia>) -> (String, String) {
+    fn stats_book(&mut self, cx: &Cx<Novelink>) -> (String, String) {
         let id = self
             .stats_key
             .get_or_insert_with(|| {
@@ -239,7 +191,7 @@ impl ReaderPage {
             .unwrap_or_else(|| self.key.novel_id.clone());
         (id, title)
     }
-    fn stop_tracking(&mut self, cx: &Cx<Kindlia>) {
+    fn stop_tracking(&mut self, cx: &Cx<Novelink>) {
         if self.tracker.is_running() {
             let (id, title) = self.stats_book(cx);
             self.tracker.stop(&cx.app.repo.store, &id, &title, false);
@@ -270,7 +222,7 @@ impl ReaderPage {
                 && kn_text::page_for_path(&self.pages, p, Some(*o as i64), usize::MAX) == self.index
         })
     }
-    fn bookmark(&mut self, cx: &mut Cx<Kindlia>) {
+    fn bookmark(&mut self, cx: &mut Cx<Novelink>) {
         if let Some((path, offset)) = self.anchor() {
             let store = &cx.app.repo.store;
             let mut bookmarks: Vec<(String, String, usize)> = store.bookmarks(&self.key);
@@ -327,12 +279,12 @@ impl ReaderPage {
             }
         }
     }
-    fn sync_history(&self, cx: &mut Cx<Kindlia>) {
+    fn sync_history(&self, cx: &mut Cx<Novelink>) {
         crate::history::start(cx);
     }
     fn draw_rich_line(
         &self,
-        cx: &mut Cx<Kindlia>,
+        cx: &mut Cx<Novelink>,
         bmp: &mut Bitmap,
         text: &str,
         x: f32,
@@ -341,7 +293,7 @@ impl ReaderPage {
     ) {
         let theme = cx.theme;
         let metrics_chain = [cx.app.ui_fonts[0]];
-        let ascent = |cx: &Cx<Kindlia>, size: u32| {
+        let ascent = |cx: &Cx<Novelink>, size: u32| {
             cx.fonts
                 .line_metrics(&TextStyle {
                     fonts: &metrics_chain,
@@ -490,7 +442,7 @@ impl ReaderPage {
         }
     }
 
-    fn draw_header(&self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap, top: i32) {
+    fn draw_header(&self, cx: &mut Cx<Novelink>, frame: &mut Bitmap, top: i32) {
         let theme = cx.theme;
         let m = cx.app.metrics;
         let margin = self.layout.as_ref().map(|p| p.margin).unwrap_or(34) as i32;
@@ -502,16 +454,11 @@ impl ReaderPage {
             chain: &chain,
         };
         let style_top = (top - (m.tiny * 1.2) as i32) / 2 + 4;
-        // 右侧: 时间 · 电量 (与其它页面顶栏一致, 每分钟随 on_minute 重绘, 只刷顶栏这一小块)
-        let status = super::status_text();
-        let status_w = ink.width(&status, m.tiny).ceil() as i32;
-        let status_x = cx.width as i32 - margin - status_w;
-        ink.text(frame, status_x, style_top, &status, m.tiny, theme.muted);
         // 左侧: 章节名, 后面隔一点接章内页码
         let label = self.page_label();
         let label_w = ink.width(&label, m.tiny).ceil() as i32;
         let gap = (m.tiny * 0.8) as i32;
-        let title_w = (status_x - margin - margin / 2 - gap - label_w).max(0) as f32;
+        let title_w = (cx.width as i32 - 2 * margin - gap - label_w).max(0) as f32;
         let title = ink.fit(
             self.chapter
                 .as_ref()
@@ -560,7 +507,7 @@ impl ReaderPage {
         }
     }
 
-    fn draw_chrome(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    fn draw_chrome(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         let theme = cx.theme;
         let m = cx.app.metrics;
         let (w, h) = (cx.width, cx.height);
@@ -614,17 +561,6 @@ impl ReaderPage {
             );
             cx.hits.add(HitId(26), mark).long_press().no_feedback();
         }
-        let light_bottom = super::light::draw(
-            &mut ink,
-            frame,
-            cx.hits,
-            &theme,
-            &m,
-            &cx.app.light,
-            w,
-            bar.bottom() + 2,
-        );
-        self.chrome_rects = vec![Rect::new(0, 0, w, light_bottom as u32)];
 
         // 底部面板
         let pad = m.margin as i32 / 2;
@@ -636,7 +572,6 @@ impl ReaderPage {
         let panel_h =
             pad + info_h + gap / 2 + track_h + gap + btn_h + gap + trans_h + btn_h + pad;
         let panel = Rect::new(0, h as i32 - panel_h, w, panel_h as u32);
-        self.chrome_rects.push(panel);
         frame.fill_rect(panel, theme.background);
         frame.fill_rect(Rect::new(0, panel.y, w, 2), theme.foreground);
         cx.hits.add(HitId(28), panel).no_feedback();
@@ -777,10 +712,10 @@ impl ReaderPage {
             y += btn_h + gap;
         }
 
-        // 字号 − 当前 + / 横屏 / 夜间
+        // 字号与夜间模式
         let (min_font, max_font) = (24, 96);
         let size = cx.app.config.font_size.clamp(min_font, max_font);
-        let cols = 5;
+        let cols = 4;
         let col_w = (inner_w - gap * (cols - 1)) / cols;
         let cell = |i: i32| Rect::new(side + i * (col_w + gap), y, col_w as u32, btn_h as u32);
         let down = cell(0);
@@ -826,22 +761,7 @@ impl ReaderPage {
             .add(HitId(15), up)
             .rounded(m.radius)
             .enabled(size < max_font);
-        let rotate = cell(3);
-        widgets::button(
-            &mut ink,
-            frame,
-            &theme,
-            &m,
-            rotate,
-            "横屏",
-            if cx.app.config.landscape {
-                ButtonStyle::Primary
-            } else {
-                ButtonStyle::Secondary
-            },
-        );
-        cx.hits.add(HitId(16), rotate).rounded(m.radius);
-        let night = cell(4);
+        let night = cell(3);
         widgets::button(
             &mut ink,
             frame,
@@ -863,7 +783,6 @@ impl ReaderPage {
             let nw = (text_w + 2 * m.margin).min(w - 2 * m.margin);
             let nh = (m.small * 2.2) as u32;
             let r = Rect::new((w - nw) as i32 / 2, panel.y - nh as i32 - gap, nw, nh);
-            self.chrome_rects.push(r);
             let lw = (3.0 * m.scale).round().max(2.0) as u32;
             frame.rounded_rect(r, nh / 2, Some(theme.background), Some(theme.foreground), lw);
             ink.text_centered(
@@ -883,7 +802,6 @@ impl ReaderPage {
             font_name: String::new(),
             font_loading: None,
             document: None,
-            chrome_rects: vec![],
             track: Rect::default(),
             config_signature: String::new(),
             text_signature: String::new(),
@@ -904,11 +822,6 @@ impl ReaderPage {
             layout: None,
             target: None,
             images: HashMap::new(),
-            image_versions: HashMap::new(),
-            drawn_images: None,
-            shown_images: None,
-            chapter_start_flash: true,
-            image_page_flash: false,
             loading: false,
             load_started: None,
             progress_store: None,
@@ -925,7 +838,7 @@ impl ReaderPage {
             choice: None,
         }
     }
-    fn load(&mut self, cx: &mut Cx<Kindlia>, refresh: bool) {
+    fn load(&mut self, cx: &mut Cx<Novelink>, refresh: bool) {
         self.stop_tracking(cx);
         self.load_started = Some(std::time::Instant::now());
         self.generation += 1;
@@ -937,7 +850,6 @@ impl ReaderPage {
         self.paginator = None;
         self.layout = None;
         self.images.clear();
-        self.image_versions.clear();
         self.page_bitmaps.clear();
         self.index = 0;
         self.done = false;
@@ -1054,7 +966,7 @@ impl ReaderPage {
             }
         });
 
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
     }
     fn anchor(&self) -> Option<(String, usize)> {
         if self.pages.is_empty() {
@@ -1066,7 +978,7 @@ impl ReaderPage {
             ))
         }
     }
-    fn rebuild(&mut self, cx: &mut Cx<Kindlia>) {
+    fn rebuild(&mut self, cx: &mut Cx<Novelink>) {
         self.stop_tracking(cx);
         self.save(cx);
         if self.target.is_none() {
@@ -1103,7 +1015,7 @@ impl ReaderPage {
         self.text_signature = text_signature(&cx.app.config);
         self.layout = None;
     }
-    fn prefetch(&mut self, cx: &mut Cx<Kindlia>) {
+    fn prefetch(&mut self, cx: &mut Cx<Novelink>) {
         if !cx.app.config.prefetch_chapters || cx.app.repo.offline || self.key.provider_id == "epub"
         {
             return;
@@ -1128,7 +1040,7 @@ impl ReaderPage {
             }
         }
     }
-    fn ensure_layout(&mut self, cx: &mut Cx<Kindlia>) {
+    fn ensure_layout(&mut self, cx: &mut Cx<Novelink>) {
         let style = format!(
             "{}:{}:{}:{}:{}:{}",
             cx.theme.background,
@@ -1220,14 +1132,13 @@ impl ReaderPage {
         self.pages.clear();
         self.done = false;
         self.images.clear();
-        self.image_versions.clear();
         self.page_bitmaps.clear();
         self.widths.clear();
         self.anchors = kn_text::AnchorIndex::new(&self.blocks);
         self.paginator = Some(Paginator::new(self.blocks.clone(), params));
         self.settle_entry(cx);
     }
-    fn next_layout_page(&mut self, cx: &mut Cx<Kindlia>) {
+    fn next_layout_page(&mut self, cx: &mut Cx<Novelink>) {
         let mut measure = FontMeasure::new(cx.fonts, &self.chain, &mut self.widths);
         match self
             .paginator
@@ -1244,7 +1155,7 @@ impl ReaderPage {
             }
         }
     }
-    fn settle_entry(&mut self, cx: &mut Cx<Kindlia>) {
+    fn settle_entry(&mut self, cx: &mut Cx<Novelink>) {
         while self.paginator.is_some()
             && (self.pages.is_empty()
                 || self.enter_last
@@ -1263,12 +1174,12 @@ impl ReaderPage {
             self.index = kn_text::page_for_path(&self.pages, &path, Some(offset as i64), 0);
         }
     }
-    fn paginate_all(&mut self, cx: &mut Cx<Kindlia>) {
+    fn paginate_all(&mut self, cx: &mut Cx<Novelink>) {
         while self.paginator.is_some() {
             self.next_layout_page(cx);
         }
     }
-    fn save(&mut self, cx: &mut Cx<Kindlia>) {
+    fn save(&mut self, cx: &mut Cx<Novelink>) {
         if let Some(error) = cx.app.progress_writer.take_error() {
             self.notice = format!("进度保存失败，将重试：{error}");
             self.saved_anchor = None;
@@ -1351,7 +1262,7 @@ impl ReaderPage {
                     .and_then(|n| n.adjacent(&self.chapter_id, forward))
             })
     }
-    fn change_chapter(&mut self, cx: &mut Cx<Kindlia>, id: String) {
+    fn change_chapter(&mut self, cx: &mut Cx<Novelink>, id: String) {
         if id == self.chapter_id && self.chapter.is_some() {
             return;
         }
@@ -1417,20 +1328,15 @@ impl ReaderPage {
             self.settle_entry(cx);
             self.loading = false;
             self.images.clear();
-            self.image_versions.clear();
             self.page_bitmaps.clear();
             self.notice.clear();
             self.prefetch(cx);
-            if self.index == 0 && cx.app.config.chapter_start_flash {
-                cx.request_redraw(RefreshHint::Flash);
-            } else {
-                cx.request_turn(None);
-            }
+            cx.request_redraw();
         } else {
             self.load(cx, false);
         }
     }
-    fn turn(&mut self, cx: &mut Cx<Kindlia>, forward: bool) {
+    fn turn(&mut self, cx: &mut Cx<Novelink>, forward: bool) {
         if self.loading || self.chapter.is_none() || self.target.is_some() {
             return;
         }
@@ -1454,11 +1360,7 @@ impl ReaderPage {
                         self.pages.len().saturating_sub(1)
                     };
                     self.enter_last = false;
-                    if self.index == 0 && cx.app.config.chapter_start_flash {
-                        cx.request_redraw(RefreshHint::Flash);
-                    } else {
-                        cx.request_turn(None);
-                    }
+                    cx.request_redraw();
                 }
                 return;
             }
@@ -1484,27 +1386,17 @@ impl ReaderPage {
             }
             .into();
             self.menu = true;
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
             return;
         }
         self.notice.clear();
         let (id, title) = self.stats_book(cx);
         self.tracker.page(&cx.app.repo.store, &id, &title, false);
-        kn_platform::display::set_swipe_steps(cx.app.config.swipe_steps.clamp(6, 60));
-        let swipe = cx.app.config.page_turn_animation.then_some(if forward {
-            kn_platform::SwipeDir::Left
-        } else {
-            kn_platform::SwipeDir::Right
-        });
-        if self.index == 0 && cx.app.config.chapter_start_flash {
-            cx.request_flash_turn(swipe);
-        } else {
-            cx.request_turn(swipe);
-        }
+        cx.request_redraw();
         cx.after(Duration::from_secs(3), 1);
     }
-    // Cache only content: clock, bookmark ribbon and menu stay live.
-    fn paint_content(&self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap, index: usize) {
+    // Cache only content: bookmark ribbon and menu stay live.
+    fn paint_content(&self, cx: &mut Cx<Novelink>, frame: &mut Bitmap, index: usize) {
         let m = cx.app.metrics;
         let w = cx.width;
         let content_top = m.touch / 2;
@@ -1618,7 +1510,7 @@ impl ReaderPage {
             );
         }
     }
-    fn cache_page(&mut self, cx: &mut Cx<Kindlia>, index: usize) {
+    fn cache_page(&mut self, cx: &mut Cx<Novelink>, index: usize) {
         if index >= self.pages.len() || self.page_bitmaps.iter().any(|(i, _)| *i == index) {
             return;
         }
@@ -1628,7 +1520,7 @@ impl ReaderPage {
         let current = self.index;
         self.page_bitmaps.retain(|(i, _)| i.abs_diff(current) <= 1);
     }
-    fn images(&mut self, cx: &mut Cx<Kindlia>) {
+    fn images(&mut self, cx: &mut Cx<Novelink>) {
         let mut todo = Vec::new();
         for page in [
             Some(self.index),
@@ -1681,44 +1573,21 @@ impl ReaderPage {
         self.images.retain(|key, _| keep.contains(key));
     }
 }
-impl Page<Kindlia> for ReaderPage {
+impl Page<Novelink> for ReaderPage {
     fn id(&self) -> PageId {
         PageId(30)
     }
-    fn orientation(&self, app: &Kindlia) -> Option<Orientation> {
-        Some(if app.config.landscape {
-            if app.config.landscape_side == "right" {
-                Orientation::LandscapeRight
-            } else {
-                Orientation::LandscapeLeft
-            }
-        } else {
-            Orientation::Portrait
-        })
-    }
-    fn flash_on_enter(&self) -> bool {
-        // 加载中: 等正文就绪再决定是否闪刷 (ChapterResult)
-        !self.loading && self.index == 0 && self.chapter_start_flash
-    }
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, returning: bool) {
-        self.chapter_start_flash = cx.app.config.chapter_start_flash;
-        self.image_page_flash = cx.app.config.image_page_flash;
-        crate::sleep::prepare(cx, self.key.clone());
+    fn enter(&mut self, cx: &mut Cx<Novelink>, returning: bool) {
         if self.progress_store.is_none() {
             self.progress_store = Some(cx.app.repo.store.clone());
         }
         if let Some(id) = cx.app.reader_jump.take() {
-            let prev = self.index;
-            let same_chapter = id == self.chapter_id && self.chapter.is_some();
             self.change_chapter(cx, id);
             self.target = cx.app.reader_anchor.take();
             self.target_seen = false;
             if self.done {
                 if let Some((path, offset)) = self.target.take() {
                     self.index = kn_text::page_for_path(&self.pages, &path, Some(offset as i64), 0);
-                    if same_chapter && self.index != prev && self.index == 0 && self.chapter_start_flash {
-                        cx.request_redraw(RefreshHint::Flash);
-                    }
                 }
             }
         } else if self.chapter.is_none() && !self.loading {
@@ -1758,17 +1627,17 @@ impl Page<Kindlia> for ReaderPage {
             );
         }
     }
-    fn leave(&mut self, cx: &mut Cx<Kindlia>) {
+    fn leave(&mut self, cx: &mut Cx<Novelink>) {
         self.stop_tracking(cx);
         self.save(cx);
         self.sync_history(cx);
     }
-    fn on_suspend(&mut self, cx: &mut Cx<Kindlia>) {
+    fn on_suspend(&mut self, cx: &mut Cx<Novelink>) {
         self.stop_tracking(cx);
         self.save(cx);
         self.sync_history(cx);
     }
-    fn on_timer(&mut self, cx: &mut Cx<Kindlia>, _token: u32) {
+    fn on_timer(&mut self, cx: &mut Cx<Novelink>, _token: u32) {
         self.save(cx);
         self.sync_history(cx);
         cx.after(Duration::from_secs(30), 1);
@@ -1776,10 +1645,7 @@ impl Page<Kindlia> for ReaderPage {
     fn opaque(&self) -> bool {
         self.font_loading.is_none() && self.page_bitmaps.iter().any(|(i, _)| *i == self.index)
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
-        self.drawn_images = None;
-        self.chapter_start_flash = cx.app.config.chapter_start_flash;
-        self.image_page_flash = cx.app.config.image_page_flash;
+    fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         self.ensure_layout(cx);
         if self.font_loading.is_some() {
             self.draw_header(cx, frame, (cx.app.metrics.touch / 2) as i32);
@@ -1860,58 +1726,6 @@ impl Page<Kindlia> for ReaderPage {
                 }
             }
         }
-        let content = Rect::new(0, content_top as i32, cx.width, cx.height - content_top);
-        let visible_images: Vec<_> = self
-            .pages
-            .get(self.index)
-            .into_iter()
-            .flatten()
-            .filter_map(|item| {
-                let PageItem::Image {
-                    url,
-                    x,
-                    y,
-                    width,
-                    height,
-                    ..
-                } = item
-                else {
-                    return None;
-                };
-                let key = format!("{url}|{width}x{height}");
-                let Some(ImageSlot::Ready(image)) = self.images.get(&key) else {
-                    return None;
-                };
-                let actual = image_rect(
-                    image,
-                    Rect::new(
-                        *x as i32,
-                        *y as i32 + content_top as i32,
-                        *width as u32,
-                        *height as u32,
-                    ),
-                )
-                .intersect(&content)?;
-                Some((
-                    actual,
-                    key.clone(),
-                    *self.image_versions.get(&key).unwrap_or(&0),
-                ))
-            })
-            .collect();
-        let coverage = image_area(&visible_images.iter().map(|i| i.0).collect::<Vec<_>>()) as f32
-            / frame.bounds().area() as f32;
-        self.drawn_images = Some(ImageFrame {
-            page: (
-                format!("{}:{}", self.key.cache_id(), self.chapter_id),
-                self.generation,
-                self.index,
-                cx.width,
-                cx.height,
-            ),
-            images: visible_images,
-            coverage,
-        });
         self.start_tracking();
         self.draw_header(cx, frame, content_top as i32);
         if self.menu || (self.chapter.is_none() && !self.loading) {
@@ -1937,21 +1751,7 @@ impl Page<Kindlia> for ReaderPage {
             choice.render(cx, frame);
         }
     }
-    fn refresh_hint(&self) -> Option<RefreshHint> {
-        if !self.image_page_flash {
-            return None;
-        }
-        self.drawn_images
-            .as_ref()
-            .filter(|f| f.needs_clean(self.shown_images.as_ref()))
-            .map(|_| RefreshHint::Flash)
-    }
-    fn presented(&mut self) {
-        if let Some(frame) = &self.drawn_images {
-            self.shown_images = Some(frame.clone());
-        }
-    }
-    fn on_idle(&mut self, cx: &mut Cx<Kindlia>) -> bool {
+    fn on_idle(&mut self, cx: &mut Cx<Novelink>) -> bool {
         if self.font_loading.is_some() {
             return false;
         }
@@ -2002,13 +1802,7 @@ impl Page<Kindlia> for ReaderPage {
                 self.paginator = None;
             }
             if first || resolved || self.done {
-                cx.request_redraw(if first && self.index == 0 && cx.app.config.chapter_start_flash {
-                    RefreshHint::Flash
-                } else if first {
-                    RefreshHint::Turn
-                } else {
-                    RefreshHint::Ui
-                });
+                cx.request_redraw();
             }
             if first && self.target.is_none() {
                 cx.after(Duration::from_secs(3), 1);
@@ -2031,7 +1825,7 @@ impl Page<Kindlia> for ReaderPage {
         }
         self.paginator.is_some()
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, event: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
         if super::tips::input(cx, event, &super::tips::READER) {
             return Transition::None;
         }
@@ -2040,7 +1834,7 @@ impl Page<Kindlia> for ReaderPage {
                 super::choice::Event::Pending => return Transition::None,
                 super::choice::Event::Cancel => {
                     self.choice = None;
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                     return Transition::None;
                 }
                 super::choice::Event::Selected(selected) => {
@@ -2076,7 +1870,7 @@ impl Page<Kindlia> for ReaderPage {
                     } else {
                         self.rebuild(cx);
                     }
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                     return Transition::None;
                 }
             }
@@ -2086,6 +1880,14 @@ impl Page<Kindlia> for ReaderPage {
             pressed: true,
         } = event
         {
+            if *code == KeyCode::Back && !self.menu {
+                return Transition::Back;
+            }
+            if *code == KeyCode::Menu || *code == KeyCode::Back {
+                self.menu = !self.menu;
+                cx.request_redraw();
+                return Transition::None;
+            }
             let forward = match code {
                 KeyCode::PageForward => Some(true),
                 KeyCode::PageBack => Some(false),
@@ -2108,33 +1910,6 @@ impl Page<Kindlia> for ReaderPage {
                         self.key.clone(),
                     )));
                 }
-                if g.kind == GestureKind::Tap {
-                    if let Some(id) = cx.hits.at(kn_render::Point {
-                        x: g.end.0,
-                        y: g.end.1,
-                    }) {
-                        if super::light::on_tap(
-                            cx,
-                            id,
-                            kn_render::Point {
-                                x: g.end.0,
-                                y: g.end.1,
-                            },
-                        ) {
-                            return Transition::None;
-                        }
-                    }
-                } else if matches!(
-                    g.kind,
-                    GestureKind::SwipeLeft
-                        | GestureKind::SwipeRight
-                        | GestureKind::SwipeUp
-                        | GestureKind::SwipeDown
-                ) {
-                    if super::light::on_swipe(cx, g) {
-                        return Transition::None;
-                    }
-                }
                 if cx.hits.at(kn_render::Point {
                     x: g.start.0,
                     y: g.start.1,
@@ -2143,17 +1918,12 @@ impl Page<Kindlia> for ReaderPage {
                 {
                     self.target = None;
                     self.paginate_all(cx);
-                    let prev = self.index;
                     let ratio = (g.end.0 - self.track.x).clamp(0, self.track.w as i32) as f32
                         / self.track.w.max(1) as f32;
                     self.index =
                         ((self.pages.len().saturating_sub(1)) as f32 * ratio).round() as usize;
                     cx.after(Duration::from_secs(3), 1);
-                    if self.index != prev && self.index == 0 && cx.app.config.chapter_start_flash {
-                        cx.request_redraw(RefreshHint::Flash);
-                    } else {
-                        cx.request_redraw(RefreshHint::Ui);
-                    }
+                    cx.request_redraw();
                     return Transition::None;
                 }
             }
@@ -2161,10 +1931,7 @@ impl Page<Kindlia> for ReaderPage {
                 match g.kind {
                     GestureKind::SwipeUp => {
                         self.menu = false;
-                        for r in self.chrome_rects.drain(..) {
-                            cx.request_clean(r);
-                        }
-                        cx.request_ui_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                         return Transition::None;
                     }
                     GestureKind::SwipeLeft | GestureKind::SwipeRight => {
@@ -2208,14 +1975,10 @@ impl Page<Kindlia> for ReaderPage {
                     self.target = self.anchor();
                     self.layout = None;
                 }
-                Some(16) => {
-                    cx.app.config.landscape = !cx.app.config.landscape;
-                }
                 Some(17) => return Transition::Push(Box::new(settings::SettingsPage::new(cx.app))),
                 Some(18) => return Transition::Home,
                 Some(19) => {
                     cx.app.config.night = !cx.app.config.night;
-                    cx.request_redraw(RefreshHint::Flash);
                 }
                 Some(20) => {
                     self.save(cx);
@@ -2241,7 +2004,7 @@ impl Page<Kindlia> for ReaderPage {
                             cur,
                         ),
                     ));
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                     return Transition::None;
                 }
                 Some(31) => {
@@ -2258,36 +2021,18 @@ impl Page<Kindlia> for ReaderPage {
                             cur,
                         ),
                     ));
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                     return Transition::None;
                 }
                 Some(21) => {
                     self.menu = false;
-                    for r in self.chrome_rects.drain(..) {
-                        cx.request_clean(r);
-                    }
-                    cx.request_ui_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                     return Transition::None;
-                }
-                Some(22) | Some(23) => {
-                    if let Some(level) = cx.app.light.get(LightProp::Brightness) {
-                        let delta = if hit(cx, event) == Some(22) { -1 } else { 1 };
-                        cx.app.light.set(LightProp::Brightness, level.value + delta);
-                    }
-                }
-                Some(24) | Some(25) => {
-                    if let Some(level) = cx.app.light.get(LightProp::Warmth) {
-                        let delta = if hit(cx, event) == Some(24) { -1 } else { 1 };
-                        cx.app.light.set(LightProp::Warmth, level.value + delta);
-                    }
                 }
                 _ => {
                     if matches!(event,InputEvent::Gesture(g)if g.kind==GestureKind::Tap) {
                         self.menu = false;
-                        for r in self.chrome_rects.drain(..) {
-                            cx.request_clean(r);
-                        }
-                        cx.request_ui_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                     }
                     return Transition::None;
                 }
@@ -2295,7 +2040,7 @@ impl Page<Kindlia> for ReaderPage {
             if let Err(e) = cx.app.save_config() {
                 self.notice = e;
             }
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
             return Transition::None;
         }
         if let Some(id) = hit(cx, event).filter(|id| *id >= 800_000) {
@@ -2331,8 +2076,7 @@ impl Page<Kindlia> for ReaderPage {
                 GestureKind::SwipeRight => self.turn(cx, false),
                 GestureKind::SwipeDown => {
                     self.menu = true;
-                    cx.app.light.refresh();
-                    cx.request_ui_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                 }
                 GestureKind::Tap => {
                     if g.end.1 < (cx.app.metrics.touch / 2) as i32 {
@@ -2344,8 +2088,7 @@ impl Page<Kindlia> for ReaderPage {
                         self.turn(cx, true);
                     } else {
                         self.menu = true;
-                        cx.app.light.refresh();
-                        cx.request_ui_redraw(RefreshHint::Clean);
+                        cx.request_redraw();
                     }
                 }
                 _ => {}
@@ -2353,7 +2096,7 @@ impl Page<Kindlia> for ReaderPage {
         }
         Transition::None
     }
-    fn on_message(&mut self, cx: &mut Cx<Kindlia>, msg: Box<dyn Any + Send>) {
+    fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
         let msg = match msg.downcast::<FontResult>() {
             Ok(r) => {
                 if self.font_loading.as_ref() != Some(&r.0) {
@@ -2361,7 +2104,7 @@ impl Page<Kindlia> for ReaderPage {
                 }
                 self.font_loading = None;
                 if cx.app.config.reader_font != r.0 {
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                     return;
                 }
                 let at = std::time::Instant::now();
@@ -2388,7 +2131,7 @@ impl Page<Kindlia> for ReaderPage {
                         at.elapsed().as_secs_f64() * 1000.0
                     );
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(msg) => msg,
@@ -2434,7 +2177,7 @@ impl Page<Kindlia> for ReaderPage {
                     }
                     Err(e) => self.notice = e,
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -2465,11 +2208,7 @@ impl Page<Kindlia> for ReaderPage {
                             self.load_started.map(|t| t.elapsed().as_secs_f64()*1000.0).unwrap_or(0.0),
                             rebuild_started.elapsed().as_secs_f64()*1000.0, self.blocks.len());
                         self.prefetch(cx);
-                        if self.index == 0 && cx.app.config.chapter_start_flash {
-                            cx.request_redraw(RefreshHint::Flash);
-                        } else {
-                            cx.request_redraw(RefreshHint::Turn);
-                        }
+                        cx.request_redraw();
                         return;
                     }
                     Err(e) => {
@@ -2477,7 +2216,7 @@ impl Page<Kindlia> for ReaderPage {
                         self.menu = true;
                     }
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(msg) => msg,
@@ -2488,7 +2227,7 @@ impl Page<Kindlia> for ReaderPage {
                     self.novel = Some(loaded.value);
                     self.prefetch(cx);
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(msg) => msg,
@@ -2513,9 +2252,8 @@ impl Page<Kindlia> for ReaderPage {
                         }
                     },
                 );
-                *self.image_versions.entry(result.1).or_default() += 1;
                 if visible {
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 }
             }
         }

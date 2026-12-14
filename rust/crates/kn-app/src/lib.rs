@@ -19,25 +19,20 @@ pub mod pages;
 pub mod paragraphs;
 pub mod progress;
 pub mod repository;
-pub mod screenshots;
-pub mod sleep;
 pub mod stats;
 pub mod store;
 #[cfg(test)]
 mod tests;
 pub mod tz;
 pub mod update;
-pub mod update_install;
-pub mod update_notes;
 
 use kn_render::FontId;
 use kn_ui::{widgets::Metrics, App, Page, Theme};
 use repository::Repository;
 use store::{Config, Store};
 
-pub struct Kindlia {
+pub struct Novelink {
     pub startup_notice: Option<String>,
-    pub pending_update: Option<update::Release>,
     pub progress_writer: progress::Writer,
     pub config: Config,
     pub repo: Repository,
@@ -45,21 +40,19 @@ pub struct Kindlia {
     pub reader_font_cache: Option<(String, FontId)>,
     pub metrics: Metrics,
     pub dpi: u32,
-    pub light: kn_platform::Frontlight,
     pub reader_jump: Option<String>,
     pub discover_query: Option<api::ListQuery>,
     pub reader_anchor: Option<(String, usize)>,
     pub history_syncing: bool,
     pub history_status: String,
-    pub unlocked: bool,
-    pub lock_pending: bool,
-    pub lock_showing: bool,
-    pub sleep_request: Option<model::NovelKey>,
-    pub sleep_image: Option<kn_render::Bitmap>,
     pub tips_later: std::collections::HashSet<&'static str>,
     pub tip_open: Option<&'static str>,
+    /// 启动时的自动更新检查是否已发起（每个进程只查一次）。
+    pub update_checked: bool,
+    /// 后台检查回来、还没提示给用户的新版本。
+    pub update_ready: Option<update::Release>,
 }
-impl Kindlia {
+impl Novelink {
     pub fn new(
         root: std::path::PathBuf,
         config: Config,
@@ -67,10 +60,9 @@ impl Kindlia {
         width: u32,
         height: u32,
         dpi: u32,
-        light: kn_platform::Frontlight,
     ) -> Result<Self, String> {
         let mut api =
-            api::ApiClient::new(&config.api_base_url, config.timeout_secs, config.strict_tls)?;
+            api::ApiClient::new(&config.api_base_url, config.timeout_secs)?;
         let store = Store::new(root, &api::normalize_base(&config.api_base_url)?);
         api.configure_session(
             &config.auth_base_url,
@@ -89,7 +81,6 @@ impl Kindlia {
         };
         Ok(Self {
             startup_notice: None,
-            pending_update: None,
             progress_writer: progress::Writer::new()?,
             config,
             repo,
@@ -97,25 +88,16 @@ impl Kindlia {
             reader_font_cache: None,
             metrics: Metrics::for_screen(width, height),
             dpi,
-            light,
             reader_jump: None,
             discover_query: None,
             reader_anchor: None,
             history_syncing: false,
             history_status: String::new(),
-            unlocked: false,
-            lock_pending: false,
-            lock_showing: false,
-            sleep_request: None,
-            sleep_image: None,
             tips_later: Default::default(),
             tip_open: None,
+            update_checked: false,
+            update_ready: None,
         })
-    }
-    pub fn unlock(&mut self) {
-        self.unlocked = true;
-        self.lock_pending = false;
-        self.lock_showing = false;
     }
     pub fn save_config(&self) -> Result<(), String> {
         self.config.save(&self.repo.store.root)
@@ -123,7 +105,7 @@ impl Kindlia {
     /// 设置页替换仓储，已排队任务仍使用原快照；新请求和缓存切换到新端点。
     pub fn apply_config(&mut self, config: Config) -> Result<(), String> {
         let mut api =
-            api::ApiClient::new(&config.api_base_url, config.timeout_secs, config.strict_tls)?;
+            api::ApiClient::new(&config.api_base_url, config.timeout_secs)?;
         api.configure_gateway(
             config.gateway_enabled,
             &config.gateway_url,
@@ -156,7 +138,7 @@ impl Kindlia {
         Ok(())
     }
 }
-impl App for Kindlia {
+impl App for Novelink {
     fn draw_toast(
         &self,
         frame: &mut kn_render::Bitmap,
@@ -177,81 +159,59 @@ impl App for Kindlia {
     fn on_suspend(&mut self) {
         self.progress_writer.flush();
     }
-    fn ui_refresh_mode(&self) -> kn_ui::UiRefreshMode {
-        if self.config.ui_refresh_mode == "classic" {
-            kn_ui::UiRefreshMode::Classic
-        } else {
-            kn_ui::UiRefreshMode::Smooth
-        }
-    }
-    fn full_refresh_every(&self) -> f32 {
-        self.config.full_refresh_every.min(30) as f32
-    }
-    fn flash_every_turn(&self) -> bool {
-        self.config.page_flash
-    }
-    fn shortcuts_enabled(&self) -> bool {
-        !((pages::lock::pin_set(&self.config) && !self.unlocked)
-            || self.lock_showing
-            || self.lock_pending)
-    }
-    fn screenshot(&mut self, frame: &kn_render::Bitmap) -> Option<String> {
-        screenshots::capture(&self.repo.store.root, frame)
-    }
     fn on_start(cx: &mut kn_ui::Cx<Self>) {
         history::start(cx);
-        sleep::restore(cx);
-        update::start(cx);
         let root = cx.app.repo.store.root.clone();
         let limit = cx.app.config.cache_limit_mb;
         // 与 KN 一样独立执行维护，不能占住唯一的本地章节/字体读取队列。
         if let Err(error) = std::thread::Builder::new()
             .name("cache-prune".into())
-            .spawn(move || sleep::prune(&root, limit))
+            .spawn(move || store::prune(&root, limit))
         {
             log::warn!("[cache-prune] {error}");
         }
-    }
-    fn sleep_screen(&mut self) -> Option<Box<dyn Page<Self>>> {
-        if self.config.sleep_cover && std::env::var("KINDLIA_SLEEP_COVER").as_deref() == Ok("1") {
-            return Some(Box::new(sleep::SleepPage(self.sleep_image.clone())));
+        // 更新检查走 GitHub；离线模式或用户关掉时不查（不打扰、也不产生无谓请求）。
+        if cx.app.config.update_auto && !cx.app.config.offline && !cx.app.update_checked {
+            cx.app.update_checked = true;
+            let timeout = std::time::Duration::from_secs(cx.app.config.timeout_secs.clamp(5, 30));
+            cx.spawn_app(move || {
+                let result = update::check(timeout);
+                Box::new(move |app: &mut Novelink| {
+                    if let Ok(release) = result {
+                        // 已经提示过的版本不再重复弹。
+                        if update::is_newer(release.display_version(), update::APP_VERSION)
+                            && app.config.update_skipped != release.tag
+                        {
+                            app.update_ready = Some(release);
+                        }
+                    }
+                })
+            });
         }
-        None
     }
     fn on_resume(&mut self) {
         self.repo.api.resume_network();
-        if pages::lock::pin_set(&self.config) && !self.lock_showing {
-            self.unlocked = false;
-            self.lock_pending = true;
-        }
     }
-    fn take_transition(&mut self, _top: kn_ui::PageId) -> kn_ui::Transition<Self> {
-        if !self.lock_pending && pages::is_root_page(_top) {
+    fn take_transition(&mut self, top: kn_ui::PageId) -> kn_ui::Transition<Self> {
+        if pages::is_root_page(top) {
             if let Some(text) = self.startup_notice.take() {
                 return kn_ui::Transition::Push(Box::new(pages::text::TextPage::new(
                     "恢复提示",
                     &text,
                 )));
             }
-            if let Some(release) = self.pending_update.take() {
-                update::mark_prompted(&self.repo.store, &release.version);
+            if let Some(release) = self.update_ready.take() {
+                // 同一个版本只提示一次；用户关掉后记进 config，下次不再弹。
+                self.config.update_skipped = release.tag.clone();
+                let _ = self.save_config();
                 return kn_ui::Transition::Push(Box::new(pages::update::UpdatePage::with_release(
                     release,
                 )));
             }
         }
-        if self.lock_pending {
-            self.lock_pending = false;
-            self.lock_showing = true;
-            return kn_ui::Transition::Push(Box::new(pages::lock::LockPage::resume()));
-        }
         kn_ui::Transition::None
     }
     fn home_page(&mut self) -> Box<dyn Page<Self>> {
-        if pages::lock::pin_set(&self.config) && !self.unlocked {
-            self.lock_showing = true;
-            return Box::new(pages::lock::LockPage::startup());
-        }
         if !self.config.welcome_skipped && !self.repo.api.signed_in() && !self.repo.offline {
             return Box::new(pages::login::LoginPage::welcome());
         }

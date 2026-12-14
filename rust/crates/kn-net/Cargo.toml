@@ -5,10 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-# 复用 KinNovel 的 ring TLS 与纯 Rust gzip，移除 SignalR/WebSocket 依赖。
-rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+# 使用支持 ECH 的 AWS-LC TLS 与纯 Rust gzip，移除 SignalR/WebSocket 依赖。
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 webpki-roots = "0.26"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 log.workspace = true
+
+serde_json.workspace = true
+base64 = "0.22"
 
 [dev-dependencies]

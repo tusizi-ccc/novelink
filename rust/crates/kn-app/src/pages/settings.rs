@@ -1,11 +1,11 @@
 //! 沿用 KinNovel 设置页：顶部分段、紧凑行、左右步进、右侧开关，即时保存。
 use super::*;
-use crate::{store::Config, Kindlia};
+use crate::{store::Config, Novelink};
 use kn_platform::InputEvent;
 use kn_render::{Bitmap, Point, Rect};
 use kn_ui::{
     keyboard::{EditorEvent, TextEditor},
-    Cx, Page, PageId, RefreshHint, Transition,
+    Cx, Page, PageId, Transition,
 };
 
 #[derive(Clone, Copy)]
@@ -16,7 +16,6 @@ enum Field {
     Paragraph,
     Margin,
     Indent,
-    Landscape,
     Night,
     Translation,
     Original,
@@ -30,29 +29,18 @@ enum Field {
     Gateway,
     GatewayUrl,
     GatewayKey,
-    UpdateAuto,
-    UpdateR2,
-    Animation,
-    Steps,
-    Refresh,
     Prefetch,
     OriginalSize,
     OriginalGray,
-    UiRefresh,
-    Flash,
-    ChapterStartFlash,
-    ImageFlash,
-    Side,
-    SleepCover,
-    SleepCoverStyle,
     Tips,
     IgnoreJapanese,
     IgnoreAi,
     CacheLimit,
-    Lock,
-    ChangeLock,
     History,
+    UpdateAuto,
 }
+const GROUPS: [&str; 4] = ["阅读", "显示", "内容", "网络"];
+
 fn fields(group: usize) -> &'static [(Field, &'static str)] {
     use Field::*;
     match group {
@@ -67,21 +55,7 @@ fn fields(group: usize) -> &'static [(Field, &'static str)] {
             (Scan, "扫描字体目录"),
             (Prefetch, "章节预加载"),
         ],
-        1 => &[
-            (Night, "夜间模式"),
-            (Landscape, "屏幕方向"),
-            (Animation, "翻页动画"),
-            (Steps, "动画阶数"),
-            (Refresh, "清理间隔（屏）"),
-            (UiRefresh, "UI 刷新模式"),
-            (Flash, "翻页全屏刷新"),
-            (Side, "横屏握持"),
-            (SleepCover, "休眠显示封面"),
-            (Tips, "操作提示"),
-            (ChapterStartFlash, "章首时全刷"),
-            (ImageFlash, "插图页自动全刷"),
-            (SleepCoverStyle, "休眠封面风格"),
-        ],
+        1 => &[(Night, "夜间模式"), (Tips, "操作提示")],
         2 => &[
             (Translation, "翻译偏好"),
             (Translated, "显示译文"),
@@ -92,8 +66,8 @@ fn fields(group: usize) -> &'static [(Field, &'static str)] {
             (IgnoreAi, "隐藏纯 AI 译文"),
             (CacheLimit, "网络缓存上限（MB）"),
             (History, "云端阅读历史"),
+            (UpdateAuto, "自动检查更新"),
         ],
-        4 => &[(Lock, "锁屏密码"), (ChangeLock, "修改锁屏密码")],
         _ => &[
             (Gateway, "反代开关"),
             (GatewayUrl, "反代地址"),
@@ -102,8 +76,6 @@ fn fields(group: usize) -> &'static [(Field, &'static str)] {
             (Auth, "登录服务"),
             (Forum, "书籍评论服务"),
             (Offline, "离线模式"),
-            (UpdateAuto, "自动检查更新"),
-            (UpdateR2, "R2 更新地址"),
         ],
     }
 }
@@ -119,7 +91,7 @@ pub struct SettingsPage {
     picker: Option<(Field, choice::Choice)>,
 }
 impl SettingsPage {
-    pub fn new(app: &Kindlia) -> Self {
+    pub fn new(app: &Novelink) -> Self {
         let mut editor = TextEditor::new(1000, "");
         editor.set_chinese(false);
         editor.set_max_chars(512);
@@ -153,36 +125,15 @@ impl SettingsPage {
             Translated => on(self.draft.show_translation),
             Offline => on(self.draft.offline),
             Gateway => on(self.draft.gateway_enabled),
-            UpdateAuto => on(self.draft.update_auto),
-            UpdateR2 => {
-                if self.draft.update_r2_url.is_empty() {
-                    "未配置".into()
-                } else {
-                    self.draft.update_r2_url.clone()
-                }
-            }
             GatewayKey => if self.draft.gateway_key.is_empty() {
                 "未设置"
             } else {
                 "已设置"
             }
             .into(),
-            Animation => on(self.draft.page_turn_animation),
             Prefetch => on(self.draft.prefetch_chapters),
-            Steps => self.draft.swipe_steps.to_string(),
-            Refresh => if self.draft.full_refresh_every == 0 {
-                "关".into()
-            } else {
-                self.draft.full_refresh_every.to_string()
-            },
             OriginalSize => self.draft.original_size.to_string(),
             OriginalGray => self.draft.original_gray.to_string(),
-            Landscape => if self.draft.landscape {
-                "横屏"
-            } else {
-                "竖屏"
-            }
-            .into(),
             Translation => match self.draft.translation.as_str() {
                 "auto" => "自动优选",
                 "youdao" => "有道",
@@ -199,34 +150,12 @@ impl SettingsPage {
                 }
             }
             Scan => format!("{} 款", self.fonts.len()),
-            UiRefresh => if self.draft.ui_refresh_mode == "classic" {
-                "经典"
-            } else {
-                "流畅"
-            }
-            .into(),
-            Flash => on(self.draft.page_flash),
-            ChapterStartFlash => on(self.draft.chapter_start_flash),
-            ImageFlash => on(self.draft.image_page_flash),
-            SleepCover => on(self.draft.sleep_cover),
-            SleepCoverStyle => if self.draft.sleep_cover_style == "image" {
-                "仅封面图片"
-            } else {
-                "经典"
-            }
-            .into(),
             Tips => on(self.draft.operation_tips),
             IgnoreJapanese => on(self.draft.ignore_japanese),
             IgnoreAi => on(self.draft.ignore_ai),
             CacheLimit => self.draft.cache_limit_mb.to_string(),
-            Side => if self.draft.landscape_side == "right" {
-                "向右转"
-            } else {
-                "向左转"
-            }
-            .into(),
-            Lock => on(!self.draft.lock_pin.is_empty()),
             History => "管理".into(),
+            UpdateAuto => on(self.draft.update_auto),
             _ => "编辑".into(),
         }
     }
@@ -239,14 +168,12 @@ impl SettingsPage {
             Line => (self.draft.line_spacing, 1.0, 2.0, 0.05),
             Paragraph => (self.draft.paragraph_spacing, 0., 2.0, 0.05),
             Margin => (self.draft.margin as f64, 16., 96., 8.),
-            Steps => (self.draft.swipe_steps as f64, 6., 60., 6.),
-            Refresh => (self.draft.full_refresh_every as f64, 0., 30., 1.),
             OriginalSize => (self.draft.original_size as f64, 60., 120., 5.),
             OriginalGray => (self.draft.original_gray as f64, 0., 200., 10.),
             _ => return None,
         })
     }
-    fn save(&mut self, cx: &mut Cx<Kindlia>) -> bool {
+    fn save(&mut self, cx: &mut Cx<Novelink>) -> bool {
         if !self.draft.show_original && !self.draft.show_translation {
             self.notice = "至少保留原文或译文之一".into();
             self.draft = cx.app.config.clone();
@@ -265,15 +192,53 @@ impl SettingsPage {
             }
         }
     }
+
+    /// 提交一个文本字段（地址校验 + 落盘）。系统输入法的回车与输入框的完成键共用。
+    fn submit_field(&mut self, cx: &mut Cx<Novelink>, field: Field) -> Transition<Novelink> {
+        let text = self.editor.text();
+        let validated = if matches!(field, Field::GatewayKey) {
+            Ok(text)
+        } else if matches!(field, Field::GatewayUrl) {
+            crate::gateway::Gateway::new(&text, "preview-key-123456")
+                .map(|_| text.trim().trim_end_matches('/').to_owned())
+        } else {
+            crate::api::normalize_base(&text)
+        };
+        match validated {
+            Ok(v) => {
+                let changed = matches!(field, Field::Api) && v != self.draft.api_base_url;
+                match field {
+                    Field::Api => self.draft.api_base_url = v,
+                    Field::Auth => self.draft.auth_base_url = v,
+                    Field::GatewayUrl => self.draft.gateway_url = v,
+                    Field::GatewayKey => self.draft.gateway_key = v,
+                    _ => self.draft.forum_base_url = v,
+                };
+                if self.save(cx) {
+                    self.editing = None;
+                    self.editor.finish();
+                    if changed {
+                        return Transition::Home;
+                    }
+                    cx.request_redraw();
+                }
+            }
+            Err(e) => {
+                self.notice = e;
+                cx.request_redraw();
+            }
+        }
+        Transition::None
+    }
 }
 fn on(v: bool) -> String {
     if v { "开" } else { "关" }.into()
 }
-impl Page<Kindlia> for SettingsPage {
+impl Page<Novelink> for SettingsPage {
     fn id(&self) -> PageId {
         PageId(40)
     }
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, _: bool) {
+    fn enter(&mut self, cx: &mut Cx<Novelink>, _: bool) {
         self.fonts = crate::fonts::list(&cx.app.repo.store.root);
         self.draft = cx.app.config.clone();
     }
@@ -289,7 +254,7 @@ impl Page<Kindlia> for SettingsPage {
             p.set_backdrop(bg);
         }
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         if let Some((_, picker)) = &mut self.picker {
             picker.render(cx, frame);
             return;
@@ -317,7 +282,7 @@ impl Page<Kindlia> for SettingsPage {
             &theme,
             &m,
             seg,
-            &["阅读", "显示", "内容", "网络", "隐私"],
+            &GROUPS,
             self.group,
             10,
         );
@@ -413,13 +378,7 @@ impl Page<Kindlia> for SettingsPage {
                     field,
                     Indent
                         | Prefetch
-                        | UpdateAuto
-                        | Animation
                         | Night
-                        | Flash
-                        | ChapterStartFlash
-                        | ImageFlash
-                        | SleepCover
                         | Tips
                         | IgnoreJapanese
                         | IgnoreAi
@@ -427,10 +386,11 @@ impl Page<Kindlia> for SettingsPage {
                         | Translated
                         | Offline
                         | Gateway
+                        | UpdateAuto
                 );
                 let is_picker = matches!(
                     field,
-                    Font | Landscape | UiRefresh | Side | SleepCoverStyle | Translation | History
+                    Font | Translation | History
                 );
                 if is_toggle {
                     let pill_h = (btn * 3 / 5).max((m.small * 1.5) as i32);
@@ -462,7 +422,7 @@ impl Page<Kindlia> for SettingsPage {
                         bh as u32,
                     );
                     let btn_label = match field {
-                        Api | Auth | Forum | GatewayUrl | UpdateR2 => {
+                        Api | Auth | Forum | GatewayUrl => {
                             if value == "未配置" {
                                 "设置 ›".to_string()
                             } else {
@@ -470,17 +430,9 @@ impl Page<Kindlia> for SettingsPage {
                             }
                         }
                         GatewayKey => format!("{value} ›"),
-                        Lock | ChangeLock => {
-                            if lock::pin_set(&self.draft) {
-                                "已设 ›".into()
-                            } else {
-                                "未设 ›".into()
-                            }
-                        }
                         Scan => format!("扫描 ({value})"),
                         _ => value,
                     };
-                    let enabled = !matches!(field, ChangeLock) || lock::pin_set(&self.draft);
                     let fitted = ink.fit(&btn_label, m.small, (sw.w - m.margin / 2) as f32);
                     widgets::button(
                         &mut ink,
@@ -489,16 +441,10 @@ impl Page<Kindlia> for SettingsPage {
                         &m,
                         sw,
                         &fitted,
-                        if enabled {
-                            ButtonStyle::Secondary
-                        } else {
-                            ButtonStyle::Disabled
-                        },
+                        ButtonStyle::Secondary,
                     );
                 }
-                cx.hits
-                    .add(id(2), r)
-                    .enabled(!matches!(field, ChangeLock) || lock::pin_set(&self.draft));
+                cx.hits.add(id(2), r);
             }
             frame.fill_rect(
                 Rect::new(side, r.bottom() - 1, cx.width - 2 * m.margin, 1),
@@ -515,9 +461,8 @@ impl Page<Kindlia> for SettingsPage {
                     self.value(Field::Font),
                     cx.app.repo.store.root.join("fonts").display()
                 ),
-                1 => "翻页全刷与清理间隔即时生效（0 为关闭）；休眠封面重启生效".into(),
+                1 => "夜间模式仅改变应用内的配色".into(),
                 2 => "日语字号相对正文字号；灰度 0 最深\n参考原文独立设置，不影响译文".into(),
-                4 => "六位数字密码；恢复应用时重新验证".into(),
                 _ => format!(
                     "反代：{}\n先设置地址与密钥，再打开反代开关",
                     self.draft.gateway_url
@@ -554,7 +499,11 @@ impl Page<Kindlia> for SettingsPage {
             pager(cx, frame, self.page, pages, 0);
         }
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, event: &InputEvent) -> Transition<Kindlia> {
+    fn leave(&mut self, _: &mut Cx<Novelink>) {
+        self.editor.finish();
+    }
+
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
         // 按下反馈由运行时负责；等完整手势再修改页面，避免按下/抬起各整页刷新一次。
         if matches!(event, InputEvent::Gesture(g) if g.kind == kn_platform::GestureKind::Down) {
             return Transition::None;
@@ -574,29 +523,21 @@ impl Page<Kindlia> for SettingsPage {
                             self.draft.translation =
                                 ["auto", "youdao", "gpt", "sakura", "baidu"][n].into()
                         }
-                        Field::Landscape => self.draft.landscape = n == 1,
-                        Field::UiRefresh => {
-                            self.draft.ui_refresh_mode = ["smooth", "classic"][n].into()
-                        }
-                        Field::Side => self.draft.landscape_side = ["left", "right"][n].into(),
-                        Field::SleepCoverStyle => {
-                            self.draft.sleep_cover_style = ["classic", "image"][n].into()
-                        }
                         Field::History => {
                             self.picker = None;
                             crate::history::manage(cx, n);
-                            cx.request_redraw(RefreshHint::Clean);
+                            cx.request_redraw();
                             return Transition::None;
                         }
                         _ => {}
                     }
                     self.picker = None;
                     self.save(cx);
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                 }
                 choice::Event::Cancel => {
                     self.picker = None;
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                 }
                 _ => {}
             }
@@ -605,7 +546,18 @@ impl Page<Kindlia> for SettingsPage {
         if let Some(field) = self.editing {
             if hit(cx, event) == Some(1) {
                 self.editing = None;
-                cx.request_redraw(RefreshHint::Ui);
+                self.editor.finish();
+                cx.request_redraw();
+                return Transition::None;
+            }
+            // 系统输入法事件：文本/光标整体替换，或回车/退格等功能键
+            if let Some(ev) = kn_ui::keyboard::editor_input(&mut self.editor, event) {
+                if ev == EditorEvent::Submit {
+                    return self.submit_field(cx, field);
+                }
+                if ev == EditorEvent::Edited {
+                    cx.request_redraw();
+                }
                 return Transition::None;
             }
             if let InputEvent::Gesture(g) = event {
@@ -618,46 +570,11 @@ impl Page<Kindlia> for SettingsPage {
                     .filter(|id| self.editor.owns(*id))
                 {
                     if self.editor.on_gesture(id, g.kind) == EditorEvent::Submit {
-                        let text = self.editor.text();
-                        let validated = if matches!(field, Field::GatewayKey) {
-                            Ok(text)
-                        } else if matches!(field, Field::UpdateR2) {
-                            if text.trim().is_empty() {
-                                Ok(String::new())
-                            } else {
-                                crate::update::https(&text)
-                            }
-                        } else if matches!(field, Field::GatewayUrl) {
-                            crate::gateway::Gateway::new(&text, "preview-key-123456")
-                                .map(|_| text.trim().trim_end_matches('/').to_owned())
-                        } else {
-                            crate::api::normalize_base(&text)
-                        };
-                        match validated {
-                            Ok(v) => {
-                                let changed =
-                                    matches!(field, Field::Api) && v != self.draft.api_base_url;
-                                match field {
-                                    Field::Api => self.draft.api_base_url = v,
-                                    Field::Auth => self.draft.auth_base_url = v,
-                                    Field::GatewayUrl => self.draft.gateway_url = v,
-                                    Field::GatewayKey => self.draft.gateway_key = v,
-                                    Field::UpdateR2 => self.draft.update_r2_url = v,
-                                    _ => self.draft.forum_base_url = v,
-                                };
-                                if self.save(cx) {
-                                    self.editing = None;
-                                    if changed {
-                                        return Transition::Home;
-                                    }
-                                }
-                            }
-                            Err(e) => self.notice = e,
-                        }
+                        return self.submit_field(cx, field);
                     }
                 }
             }
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
             return Transition::None;
         }
         if let InputEvent::Gesture(g) = event {
@@ -666,24 +583,24 @@ impl Page<Kindlia> for SettingsPage {
                     kn_platform::GestureKind::SwipeLeft => {
                         if self.page + 1 < self.last_pages {
                             self.page += 1;
-                            cx.request_redraw(RefreshHint::Ui);
-                        } else if self.group + 1 < 5 {
+                            cx.request_redraw();
+                        } else if self.group + 1 < GROUPS.len() {
                             self.group += 1;
                             self.page = 0;
                             self.notice.clear();
-                            cx.request_ui_redraw(RefreshHint::Flash);
+                            cx.request_redraw();
                         }
                         return Transition::None;
                     }
                     kn_platform::GestureKind::SwipeRight => {
                         if self.page > 0 {
                             self.page -= 1;
-                            cx.request_redraw(RefreshHint::Ui);
+                            cx.request_redraw();
                         } else if self.group > 0 {
                             self.group -= 1;
                             self.page = 0;
                             self.notice.clear();
-                            cx.request_ui_redraw(RefreshHint::Flash);
+                            cx.request_redraw();
                         }
                         return Transition::None;
                     }
@@ -695,11 +612,11 @@ impl Page<Kindlia> for SettingsPage {
             Some(1) => return Transition::Back,
             Some(2) => self.page = self.page.saturating_sub(1),
             Some(3) => self.page += 1,
-            Some(id) if (10..15).contains(&id) => {
+            Some(id) if (10..10 + GROUPS.len() as u32).contains(&id) => {
                 self.group = (id - 10) as usize;
                 self.page = 0;
                 self.notice.clear();
-                cx.request_ui_redraw(RefreshHint::Clean);
+                cx.request_redraw();
                 return Transition::None;
             }
             Some(id) if id >= 100 => {
@@ -719,8 +636,6 @@ impl Page<Kindlia> for SettingsPage {
                                 self.draft.paragraph_spacing = (value * 100.0).round() / 100.0
                             }
                             Margin => self.draft.margin = value.round() as u32,
-                            Steps => self.draft.swipe_steps = value.round() as u8,
-                            Refresh => self.draft.full_refresh_every = value.round() as u8,
                             OriginalSize => self.draft.original_size = value.round() as u16,
                             OriginalGray => self.draft.original_gray = value.round() as u8,
                             CacheLimit => self.draft.cache_limit_mb = value.round() as u32,
@@ -729,44 +644,10 @@ impl Page<Kindlia> for SettingsPage {
                     } else {
                         match field {
                             Indent => self.draft.first_line_indent = !self.draft.first_line_indent,
-                            UpdateAuto => self.draft.update_auto = !self.draft.update_auto,
-                            Animation => {
-                                self.draft.page_turn_animation = !self.draft.page_turn_animation
-                            }
                             Prefetch => {
                                 self.draft.prefetch_chapters = !self.draft.prefetch_chapters
                             }
                             Night => self.draft.night = !self.draft.night,
-                            Landscape => {
-                                self.picker = Some((
-                                    field,
-                                    choice::Choice::new(
-                                        "屏幕方向",
-                                        ["竖屏", "横屏"],
-                                        Some(self.draft.landscape as usize),
-                                    ),
-                                ))
-                            }
-                            UiRefresh => {
-                                self.picker = Some((
-                                    field,
-                                    choice::Choice::new(
-                                        "UI 刷新模式",
-                                        ["流畅", "经典"],
-                                        Some((self.draft.ui_refresh_mode == "classic") as usize),
-                                    ),
-                                ))
-                            }
-                            Side => {
-                                self.picker = Some((
-                                    field,
-                                    choice::Choice::new(
-                                        "横屏握持",
-                                        ["向左转", "向右转"],
-                                        Some((self.draft.landscape_side == "right") as usize),
-                                    ),
-                                ))
-                            }
                             History => {
                                 self.picker = Some((
                                     field,
@@ -774,42 +655,6 @@ impl Page<Kindlia> for SettingsPage {
                                         "云端阅读历史（仅Web小说）",
                                         ["立即同步", "恢复云端记录", "暂停云端记录"],
                                         None,
-                                    ),
-                                ))
-                            }
-                            Lock => {
-                                return Transition::Push(Box::new(
-                                    if lock::pin_set(&cx.app.config) {
-                                        lock::LockPage::verify(lock::After::Disable)
-                                    } else {
-                                        lock::LockPage::enable()
-                                    },
-                                ))
-                            }
-                            ChangeLock => {
-                                return Transition::Push(Box::new(
-                                    if lock::pin_set(&cx.app.config) {
-                                        lock::LockPage::verify(lock::After::Change)
-                                    } else {
-                                        lock::LockPage::enable()
-                                    },
-                                ))
-                            }
-                            Flash => self.draft.page_flash = !self.draft.page_flash,
-                            ChapterStartFlash => {
-                                self.draft.chapter_start_flash = !self.draft.chapter_start_flash
-                            }
-                            ImageFlash => {
-                                self.draft.image_page_flash = !self.draft.image_page_flash
-                            }
-                            SleepCover => self.draft.sleep_cover = !self.draft.sleep_cover,
-                            SleepCoverStyle => {
-                                self.picker = Some((
-                                    field,
-                                    choice::Choice::new(
-                                        "休眠封面风格",
-                                        ["经典", "仅封面图片"],
-                                        Some((self.draft.sleep_cover_style == "image") as usize),
                                     ),
                                 ))
                             }
@@ -830,6 +675,7 @@ impl Page<Kindlia> for SettingsPage {
                             }
                             Offline => self.draft.offline = !self.draft.offline,
                             Gateway => self.draft.gateway_enabled = !self.draft.gateway_enabled,
+                            UpdateAuto => self.draft.update_auto = !self.draft.update_auto,
                             Translation => {
                                 self.picker = Some((
                                     field,
@@ -861,17 +707,19 @@ impl Page<Kindlia> for SettingsPage {
                             Scan => {
                                 self.fonts = crate::fonts::list(&cx.app.repo.store.root);
                             }
-                            Api | Auth | Forum | GatewayUrl | GatewayKey | UpdateR2 => {
+                            Api | Auth | Forum | GatewayUrl | GatewayKey => {
                                 self.editor.set_masked(matches!(field, GatewayKey));
+                                self.editor.set_sensitive(matches!(field, GatewayKey));
                                 self.editor.set_text(match field {
                                     Api => &self.draft.api_base_url,
                                     Auth => &self.draft.auth_base_url,
                                     GatewayUrl => &self.draft.gateway_url,
                                     GatewayKey => &self.draft.gateway_key,
-                                    UpdateR2 => &self.draft.update_r2_url,
                                     _ => &self.draft.forum_base_url,
                                 });
                                 self.editing = Some(field);
+                                // 立刻弹出系统输入法并同步当前值
+                                self.editor.begin_edit();
                             }
                             _ => {}
                         }
@@ -883,7 +731,7 @@ impl Page<Kindlia> for SettingsPage {
             }
             _ => {}
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
         Transition::None
     }
 }

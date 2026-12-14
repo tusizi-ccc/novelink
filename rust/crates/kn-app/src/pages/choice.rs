@@ -38,10 +38,10 @@ impl Choice {
     pub fn set_backdrop(&mut self, image: Option<Bitmap>) {
         self.backdrop = image;
     }
-    fn rows(cx: &Cx<Kindlia>) -> usize {
+    fn rows(cx: &Cx<Novelink>) -> usize {
         widgets::menu_dialog_rows(cx.height, &cx.app.metrics)
     }
-    pub fn render(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    pub fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         if let Some(bg) = &self.backdrop {
             frame.blit(bg, bg.bounds(), 0, 0);
         }
@@ -71,7 +71,7 @@ impl Choice {
             710_000,
         );
     }
-    pub fn input(&mut self, cx: &mut Cx<Kindlia>, event: &InputEvent) -> Event {
+    pub fn input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Event {
         match page_hit(cx, event) {
             Some(1) => return Event::Cancel,
             Some(2) => self.page = self.page.saturating_sub(1),
@@ -83,7 +83,7 @@ impl Choice {
             }
             _ => return Event::Pending,
         }
-        cx.request_redraw(kn_ui::RefreshHint::Ui);
+        cx.request_redraw();
         Event::Pending
     }
 }

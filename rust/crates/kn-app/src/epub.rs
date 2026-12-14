@@ -355,6 +355,7 @@ pub fn delete_cached(store: &Store, key: &NovelKey) -> Result<(), String> {
         epub_path,
         store.cache_path("epub-index", key),
         store.cache_path("epub-source", key),
+        store.data_path(&format!("epub-source-{}.json", digest(key))),
     ] {
         if let Err(e) = std::fs::remove_file(&p) {
             if e.kind() != std::io::ErrorKind::NotFound {

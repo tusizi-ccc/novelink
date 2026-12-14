@@ -1,5 +1,6 @@
-//! Kindlia 使用的 KinNovel HTTP/TLS 基础设施，不包含轻书架 SignalR/会话。
+//! Novelink 使用的 KinNovel HTTP/TLS 基础设施，不包含轻书架 SignalR/会话。
 pub mod dns;
+mod ech;
 pub mod error;
 pub mod gzip;
 pub mod health;

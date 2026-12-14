@@ -1,8 +1,8 @@
 use super::*;
-use crate::Kindlia;
+use crate::Novelink;
 use kn_platform::InputEvent;
 use kn_render::Bitmap;
-use kn_ui::{Cx, Page, PageId, RefreshHint, Transition};
+use kn_ui::{Cx, Page, PageId, Transition};
 pub struct TextPage {
     title: String,
     text: String,
@@ -21,7 +21,7 @@ impl TextPage {
         }
     }
 }
-impl Page<Kindlia> for TextPage {
+impl Page<Novelink> for TextPage {
     fn id(&self) -> PageId {
         PageId(51)
     }
@@ -35,13 +35,7 @@ impl Page<Kindlia> for TextPage {
     fn set_backdrop(&mut self, bg: Option<Bitmap>) {
         self.backdrop = bg;
     }
-    fn orientation(&self, _: &Kindlia) -> Option<kn_ui::Orientation> {
-        None
-    }
-    fn flash_on_enter(&self) -> bool {
-        false
-    }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, f: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, f: &mut Bitmap) {
         if let Some(bg) = &self.backdrop {
             f.blit(bg, bg.bounds(), 0, 0);
         }
@@ -195,21 +189,21 @@ impl Page<Kindlia> for TextPage {
             );
         }
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, e: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, e: &InputEvent) -> Transition<Novelink> {
         // 按下反馈由运行时负责；等完整手势再修改页面，避免按下/抬起各整页刷新一次。
         if matches!(e, InputEvent::Gesture(g) if g.kind == kn_platform::GestureKind::Down) {
             return Transition::None;
         }
         match page_hit(cx, e) {
             Some(1) | Some(u32::MAX) => {
-                cx.request_redraw(RefreshHint::Clean);
+                cx.request_redraw();
                 return Transition::Back;
             }
             Some(2) => self.index = self.index.saturating_sub(1),
             Some(3) if self.index + 1 < self.pages.len() => self.index += 1,
             _ => return Transition::None,
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
         Transition::None
     }
 }

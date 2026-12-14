@@ -3,9 +3,9 @@ use super::*;
 impl CloudPage {
     pub(super) fn handle_input(
         &mut self,
-        cx: &mut Cx<Kindlia>,
+        cx: &mut Cx<Novelink>,
         event: &InputEvent,
-    ) -> Transition<Kindlia> {
+    ) -> Transition<Novelink> {
         if let Some((tip, _)) = self.active_tip() {
             if super::tips::input(cx, event, tip) {
                 return Transition::None;
@@ -124,26 +124,28 @@ impl CloudPage {
                         }
                         _ => {}
                     }
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                 }
                 choice::Event::Cancel => {
                     if *kind == 20 || *kind == 21 {
                         self.confirm = None;
                     }
                     self.choice = None;
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                 }
                 _ => {}
             }
             return Transition::None;
         }
         if hit(cx, event) == Some(1) && self.editing && !self.searching {
+            self.editor.finish();
             self.editing = false;
             self.rename_target = None;
-            cx.request_redraw(RefreshHint::Clean);
+            cx.request_redraw();
             return Transition::None;
         }
         if hit(cx, event) == Some(1) && self.searching {
+            self.editor.finish();
             if self.return_on_close {
                 return Transition::Back;
             }
@@ -156,7 +158,7 @@ impl CloudPage {
             }
             self.page = 0;
             self.load(cx);
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
             return Transition::None;
         }
         if hit(cx, event) == Some(18) {
@@ -177,16 +179,25 @@ impl CloudPage {
                         None,
                     ),
                 ));
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             return Transition::None;
         }
 
         if self.editing {
+            // 系统输入法事件：文本整体替换 / 回车提交 / 退格等
+            if let Some(ev) = kn_ui::keyboard::editor_input(&mut self.editor, event) {
+                match ev {
+                    EditorEvent::Submit => self.submit(cx),
+                    EditorEvent::Edited => cx.request_redraw(),
+                    EditorEvent::None => {}
+                }
+                return Transition::None;
+            }
             if let Some(h) = hit(cx, event) {
                 if h == 420 && self.searching {
                     cx.app.repo.store.clear_search_history();
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                     return Transition::None;
                 }
                 if (400..410).contains(&h) && self.searching {
@@ -209,7 +220,7 @@ impl CloudPage {
                     if self.editor.on_gesture(id, g.kind) == EditorEvent::Submit {
                         self.submit(cx);
                     }
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                     return Transition::None;
                 }
                 let editor_top = cx
@@ -230,7 +241,7 @@ impl CloudPage {
                         *q = self.editor.text();
                     }
                     self.editing = false;
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                     return Transition::None;
                 }
             }
@@ -257,7 +268,7 @@ impl CloudPage {
                 if self.book_catalog && matches!(self.mode, Mode::WenkuBook(_)) {
                     self.book_catalog = false;
                     self.page = 0;
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 } else {
                     return Transition::Back;
                 }
@@ -296,7 +307,7 @@ impl CloudPage {
             Some(40) => {
                 self.book_catalog = true;
                 self.page = 0;
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(41) => {
                 if let Some(Item {
@@ -317,12 +328,12 @@ impl CloudPage {
                     10 + field,
                     choice::Choice::new(name, options, Some(selected)),
                 ));
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(2) if self.page > 0 => {
                 self.page -= 1;
                 if matches!(self.mode, Mode::Rank(..)) {
-                    cx.request_redraw(RefreshHint::Ui)
+                    cx.request_redraw()
                 } else {
                     self.load(cx);
                 }
@@ -337,7 +348,7 @@ impl CloudPage {
             Some(3) if self.page + 1 < self.pages => {
                 self.page += 1;
                 if matches!(self.mode, Mode::Rank(..)) {
-                    cx.request_redraw(RefreshHint::Ui)
+                    cx.request_redraw()
                 } else {
                     self.load(cx);
                 }
@@ -378,7 +389,7 @@ impl CloudPage {
                                 21,
                                 choice::Choice::new("从云收藏移出？", ["取消", "移出"], Some(0)),
                             ));
-                            cx.request_redraw(RefreshHint::Ui);
+                            cx.request_redraw();
                             return Transition::None;
                         }
                         return Transition::Push(Box::new(Self::new(Mode::Folders(
@@ -443,7 +454,7 @@ impl CloudPage {
                         0,
                         choice::Choice::new("选择分级", WENKU_LEVELS, Some(l as usize)),
                     ));
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 }
                 Mode::WenkuBook(id) => {
                     return Transition::Push(Box::new(Self::new(Mode::Comments(
@@ -676,7 +687,7 @@ impl CloudPage {
                 }
             }
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
         Transition::None
     }
 }

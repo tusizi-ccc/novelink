@@ -9,7 +9,7 @@ pub struct Detail<'a> {
     pub intro: &'a str,
     pub notice: &'a str,
 }
-pub fn cover_rect(cx: &Cx<Kindlia>) -> Rect {
+pub fn cover_rect(cx: &Cx<Novelink>) -> Rect {
     let m = cx.app.metrics;
     let w = (cx.width as f32 * 0.26) as u32;
     Rect::new(
@@ -20,7 +20,7 @@ pub fn cover_rect(cx: &Cx<Kindlia>) -> Rect {
     )
 }
 pub fn render(
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
     detail: Detail<'_>,
     cover: Option<&Bitmap>,

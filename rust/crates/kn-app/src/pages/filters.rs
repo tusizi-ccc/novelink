@@ -1,8 +1,8 @@
 use super::*;
-use crate::{api::ListQuery, Kindlia};
+use crate::{api::ListQuery, Novelink};
 use kn_platform::InputEvent;
 use kn_render::{Bitmap, Rect};
-use kn_ui::{Cx, Page, PageId, RefreshHint, Transition};
+use kn_ui::{Cx, Page, PageId, Transition};
 pub struct FilterPage {
     query: ListQuery,
     providers: u8,
@@ -34,7 +34,7 @@ impl FilterPage {
         }
     }
 }
-impl Page<Kindlia> for FilterPage {
+impl Page<Novelink> for FilterPage {
     fn id(&self) -> PageId {
         PageId(54)
     }
@@ -44,7 +44,7 @@ impl Page<Kindlia> for FilterPage {
     fn set_backdrop(&mut self, bg: Option<Bitmap>) {
         if let Some(p) = self.picker.as_mut().map(|(_,p)| p) { p.set_backdrop(bg); }
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, f: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, f: &mut Bitmap) {
         if let Some((_, picker)) = &mut self.picker {
             picker.render(cx, f);
             return;
@@ -154,7 +154,7 @@ impl Page<Kindlia> for FilterPage {
         );
         cx.hits.add(kn_ui::HitId(10), apply_r).rounded(m.radius);
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, e: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, e: &InputEvent) -> Transition<Novelink> {
         // 按下反馈由运行时负责；等完整手势再修改页面，避免按下/抬起各整页刷新一次。
         if matches!(e, InputEvent::Gesture(g) if g.kind == kn_platform::GestureKind::Down) {
             return Transition::None;
@@ -169,11 +169,11 @@ impl Page<Kindlia> for FilterPage {
                         _ => self.query.sort = n as u8,
                     }
                     self.picker = None;
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                 }
                 super::choice::Event::Cancel => {
                     self.picker = None;
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
                 }
                 _ => {}
             }
@@ -234,7 +234,7 @@ impl Page<Kindlia> for FilterPage {
             }
             _ => {}
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
         Transition::None
     }
 }

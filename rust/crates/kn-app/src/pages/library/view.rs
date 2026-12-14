@@ -1,7 +1,7 @@
 use super::*;
 
 impl LibraryPage {
-    pub(super) fn render_view(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    pub(super) fn render_view(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         if let Some((_, picker)) = &mut self.picker {
             picker.render(cx, frame);
             return;
@@ -426,7 +426,8 @@ impl LibraryPage {
                 .saturating_sub(top + m.pager_h() + bottom + notice_h)
                 / row_h)
                 .max(1) as usize;
-            self.pages = self.shelf.len().div_ceil(self.rows).max(1);
+            let count = if self.local { self.cached_epubs.len() } else { self.shelf.len() };
+            self.pages = count.div_ceil(self.rows).max(1);
             self.page = self.page.min(self.pages - 1);
         } else if show_folders {
             self.rows = (cx
@@ -437,7 +438,7 @@ impl LibraryPage {
             self.pages = self.folders.len().div_ceil(self.rows).max(1);
             self.page = self.page.min(self.pages - 1);
         } else if show_cloud_shelf {
-            self.rows = self.shelf_rows(cx);
+            self.rows = self.shelf_rows(cx, self.shelf.iter().any(|b| b.progress.is_some()));
         }
 
         if !self.editing {
@@ -747,18 +748,10 @@ impl LibraryPage {
         }
         if let Some((tip, when)) = self.active_tip() {
             super::tips::show(cx, frame, tip, when);
-            if tip.key == "shelf" {
-                super::tips::show(
-                    cx,
-                    frame,
-                    &super::tips::SHORTCUTS,
-                    self.picker.is_none() && !self.loading,
-                );
-            }
         }
     }
 
-    pub(super) fn render_editor(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    pub(super) fn render_editor(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         let m = cx.app.metrics;
         let h = TextEditor::height(&m);
         let mut ink = Ink {

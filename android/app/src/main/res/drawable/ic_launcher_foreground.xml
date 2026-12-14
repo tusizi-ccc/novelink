@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 前景：一本打开的书（简单的黑白线稿，符合电子墨水气质）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 左页 -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M30,34 L52,38 L52,76 L30,72 Z" />
+    <!-- 右页 -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M78,34 L56,38 L56,76 L78,72 Z" />
+    <!-- 书脊留白 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M53,37 L55,37 L55,77 L53,77 Z" />
+</vector>

@@ -73,7 +73,6 @@ pub struct ApiClient {
     pub(crate) session: Arc<Mutex<crate::account::Session>>,
     pub(crate) session_file: Option<std::path::PathBuf>,
     timeout: Duration,
-    strict_tls: bool,
     limit: Arc<RateLimit>,
     image_limit: Arc<RateLimit>,
     pub(crate) refresh_lock: Arc<Mutex<()>>,
@@ -82,7 +81,7 @@ pub struct ApiClient {
     health: Arc<Mutex<std::collections::HashMap<String, Arc<kn_net::health::ServerHealth>>>>,
 }
 impl ApiClient {
-    pub fn new(base: &str, timeout_secs: u64, strict_tls: bool) -> Result<Self, String> {
+    pub fn new(base: &str, timeout_secs: u64) -> Result<Self, String> {
         Ok(Self {
             base: normalize_base(base)?,
             gateway: None,
@@ -95,7 +94,6 @@ impl ApiClient {
             session: Arc::new(Mutex::new(Default::default())),
             session_file: None,
             timeout: Duration::from_secs(timeout_secs.clamp(3, 120)),
-            strict_tls,
             limit: Arc::new(RateLimit::new(4, Duration::from_secs(1))),
             image_limit: Arc::new(RateLimit::new(2, Duration::from_secs(1))),
         })
@@ -153,7 +151,7 @@ impl ApiClient {
     fn gateway_headers(&self) -> Vec<(&str, String)> {
         self.gateway
             .as_ref()
-            .map(|g| vec![("X-Kindlia-Key", g.key.clone())])
+            .map(|g| vec![("X-Novelink-Key", g.key.clone())])
             .unwrap_or_default()
     }
     pub fn configure_session(
@@ -214,7 +212,7 @@ impl ApiClient {
             &headers,
             body,
             self.timeout,
-            stream::tls_config(self.strict_tls),
+            stream::tls_config(),
         );
         match &result {
             Ok(r) if matches!(r.status, 502..=504) => {
@@ -341,7 +339,7 @@ impl ApiClient {
             &url,
             64 * 1024 * 1024,
             Duration::from_secs(120),
-            stream::tls_config(self.strict_tls),
+            stream::tls_config(),
             &self.gateway_headers(),
             progress,
         )
@@ -395,7 +393,7 @@ impl ApiClient {
                 &target,
                 12 * 1024 * 1024,
                 self.timeout.min(Duration::from_secs(15)),
-                stream::tls_config(self.strict_tls),
+                stream::tls_config(),
                 &self.gateway_headers(),
                 &mut |_, _| started.elapsed() < Duration::from_secs(30),
             );

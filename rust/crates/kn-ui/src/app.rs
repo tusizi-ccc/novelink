@@ -8,19 +8,14 @@
 //! 页面状态因此可以完全放在页面自身, 不需要 Python 版那样的模块级全局 STATE。
 
 use std::any::Any;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use kn_platform::{
-    Display, GestureKind, InputEvent, InputReader, KeyCode, PowerEvent, PowerMonitor, Rotation,
-    SwipeDir,
-};
+use kn_platform::{GestureKind, InputEvent, InputReader, LifecycleEvent};
 
-/// 按下电源键后等待系统进入屏保的时限; 超时说明这次按键没有引起休眠, 重新接管屏幕。
-const POWER_KEY_GRACE: Duration = Duration::from_secs(15);
-use kn_render::{Bitmap, FontStore, GlyphCache, Point, Rect};
+use kn_render::{Bitmap, FontStore, GlyphCache, Point};
 
 use crate::hits::Hits;
-use crate::refresh::{RefreshHint, RefreshScheduler, UiRefreshMode};
+use crate::frame_cache::FrameCache;
 use crate::tasks::{Lane, Poster, Submitter, Tasks, Waker};
 
 /// 网络队列的线程数 (本地队列另有 1 个线程, 见 `tasks::Lane`)。
@@ -30,31 +25,6 @@ use crate::theme::Theme;
 /// 页面标识 (应用层定义的枚举序号)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PageId(pub u16);
-
-/// 页面要求的屏幕方向 (软件旋转, 见 `kn_platform::Rotation`)。横屏时 `Cx` 的宽高互换。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Orientation {
-    #[default]
-    Portrait,
-    /// 横屏, 设备向左转 (逆时针) 拿: 原来的底边在右手边
-    LandscapeLeft,
-    /// 横屏, 设备向右转 (顺时针) 拿: 原来的底边在左手边
-    LandscapeRight,
-}
-
-impl Orientation {
-    pub fn rotation(self) -> Rotation {
-        match self {
-            Orientation::Portrait => Rotation::new(0),
-            Orientation::LandscapeLeft => Rotation::new(1),
-            Orientation::LandscapeRight => Rotation::new(3),
-        }
-    }
-
-    pub fn is_landscape(self) -> bool {
-        self != Orientation::Portrait
-    }
-}
 
 /// 页面处理事件后的导航意图。
 pub enum Transition<A> {
@@ -77,7 +47,7 @@ pub enum Transition<A> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backdrop {
     None,
-    /// 屏幕上现在的画面 (启动画面、屏保): 从帧缓冲读回, 背景一个像素都不刷新
+    /// 当前提交给 Android View 的画面。
     Screen,
     /// 应用内弹窗使用干净的上一帧，避免将按钮按下反相留在背景中。
     CleanFrame,
@@ -98,36 +68,9 @@ pub trait App: Sized + 'static {
     ) {
     }
 
-    fn ui_refresh_mode(&self) -> UiRefreshMode {
-        UiRefreshMode::Smooth
-    }
-    fn full_refresh_every(&self) -> f32 {
-        6.0
-    }
-    fn flash_every_turn(&self) -> bool {
-        false
-    }
-    /// 应用锁屏尚未验证时禁用全局角落操作。
-    fn shortcuts_enabled(&self) -> bool {
-        true
-    }
-    /// 左上角长按: 保存当前逻辑画面 (不含按下反馈)。
-    fn screenshot(&mut self, _frame: &Bitmap) -> Option<String> {
-        None
-    }
-    /// 每分钟时钟走动时调用 (顶栏时间/电量), 返回是否需要重绘。
-    fn on_minute(&mut self) -> bool {
-        true
-    }
-    /// 休眠前 (落盘阅读进度等)。
+    /// Activity 进入后台前保存进度。
     fn on_suspend(&mut self) {}
     fn on_resume(&mut self) {}
-    /// 自己画的屏保 (例如当前书的封面)。返回 Some 时运行时在进入屏保时把它渲染出来、整屏闪刷,
-    /// 再交还框架; 前提是系统屏保已被卸载 (启动脚本 `lipc-set-prop com.lab126.blanket unload screensaver`),
-    /// 否则会被系统锁屏盖掉。
-    fn sleep_screen(&mut self) -> Option<Box<dyn Page<Self>>> {
-        None
-    }
     /// 启动画面 (应用在 `run` 之前自己画到屏幕上) 最多保留多久: 首页 [`Page::ready`] 之前不画第一帧,
     /// 省掉一屏「加载中」。ZERO = 不等。
     fn startup_hold(&self) -> Duration {
@@ -165,9 +108,7 @@ pub struct Cx<'a, A: App> {
     instance: u64,
     tasks: &'a Tasks<Delivery<A>>,
     alive: &'a Alive,
-    redraw: &'a mut Option<RefreshHint>,
-    swipe: &'a mut Option<SwipeDir>,
-    clean: &'a mut Vec<Rect>,
+    redraw: &'a mut bool,
     timers: &'a mut Timers,
     toast: &'a mut Option<(String, std::time::Instant)>,
 }
@@ -250,42 +191,8 @@ impl Timers {
 }
 
 impl<'a, A: App> Cx<'a, A> {
-    /// 请求重绘; 多次请求合并, 取最强的 hint。
-    pub fn request_redraw(&mut self, hint: RefreshHint) {
-        *self.redraw = Some(match *self.redraw {
-            Some(old) if old.strength() >= hint.strength() => old,
-            _ => hint,
-        });
-    }
-
-    /// 普通 UI 的弹窗/键盘恢复: 经典模式保留旧版清理请求, 流畅模式只做普通重绘。
-    pub fn request_ui_redraw(&mut self, classic_hint: RefreshHint) {
-        let hint = if self.app.ui_refresh_mode() == UiRefreshMode::Classic {
-            classic_hint
-        } else {
-            RefreshHint::Ui
-        };
-        self.request_redraw(hint);
-    }
-
-    /// 清理原控件区域, 即使重绘后像素相同也提交; 不参与全局 hint 的强弱覆盖。
-    pub fn request_clean(&mut self, rect: Rect) {
-        self.clean.push(rect);
-        self.request_redraw(RefreshHint::Ui);
-    }
-
-    /// 阅读翻页: 等同 `request_redraw(Turn)`, 并请求 MTK 原生翻页动画 (方向 = 内容移动方向;
-    /// 设备不支持时显示层忽略, 本次要闪刷时动画让位)。
-    pub fn request_turn(&mut self, swipe: Option<SwipeDir>) {
-        self.request_redraw(RefreshHint::Turn);
-        *self.swipe = swipe;
-    }
-
-    /// 翻页且整屏清理 (漫画: 大面积灰阶, 每页清残影)。显示层让动画让位于清理,
-    /// 避免 FBInk 动画分支把 FULL/GC16 改成 PARTIAL/AUTO。
-    pub fn request_flash_turn(&mut self, swipe: Option<SwipeDir>) {
-        self.request_redraw(RefreshHint::Flash);
-        *self.swipe = swipe;
+    pub fn request_redraw(&mut self) {
+        *self.redraw = true;
     }
 
     /// `delay` 之后调用当前页面实例的 `on_timer(token)` (页面已关闭则丢弃)。同一 token 重设会覆盖旧的。
@@ -447,12 +354,6 @@ pub trait Page<A: App> {
     /// 用于调试与"同类页面"判断。
     fn id(&self) -> PageId;
 
-    /// 本页面的屏幕方向; None = 沿用当前方向 (例如从横屏阅读页打开的插图预览)。
-    /// 进入页面时与每次重绘前查询; 变化时运行时切换方向、整屏闪刷。
-    fn orientation(&self, _app: &A) -> Option<Orientation> {
-        Some(Orientation::Portrait)
-    }
-
     /// 首页的首批数据到了 (启动时运行时在启动画面上等它, 见 [`App::startup_hold`])。
     fn ready(&self) -> bool {
         true
@@ -466,14 +367,6 @@ pub trait Page<A: App> {
 
     /// 整帧渲染到 `frame` (已用主题背景色清空) 并登记命中区域 (`cx.hits` 已清空)。
     fn render(&mut self, cx: &mut Cx<A>, frame: &mut Bitmap);
-
-    /// 本帧绘制结果附带的刷新意图, 在 render 后、规划前读取, 不消耗下一帧重绘请求。
-    fn refresh_hint(&self) -> Option<RefreshHint> {
-        None
-    }
-
-    /// 本帧全部更新已成功提交 (不是面板完成通知)。用于记录实际显示的内容元数据。
-    fn presented(&mut self) {}
 
     /// 处理手势/按键。`Down` 手势也会送达 (多数页面忽略即可)。
     fn on_input(&mut self, cx: &mut Cx<A>, event: &InputEvent) -> Transition<A>;
@@ -499,12 +392,6 @@ pub trait Page<A: App> {
     /// 页面自己画满整帧 (例如阅读页直接拷贝缓存好的正文位图): 运行时跳过渲染前的背景清空 (整屏 ~4 ms)。
     fn opaque(&self) -> bool {
         false
-    }
-
-    /// 进入/返回本页面时运行时是否整屏闪刷 (默认是)。内容异步加载的页面 (阅读页) 返回 false,
-    /// 改为内容就绪时自己请求 `RefreshHint::Flash`, 免得闪刷落在 "加载中" 画面上、正文反而留下残影。
-    fn flash_on_enter(&self) -> bool {
-        true
     }
 
     /// 后台结果 (`on_message`) 处理完后, 页面想做的导航 (例如保存成功后返回)。
@@ -536,17 +423,9 @@ struct Runtime<A: App> {
     tasks: Tasks<Delivery<A>>,
     /// 栈里的页面实例 (每次进入栈顶页面前同步)
     alive: Alive,
-    redraw: Option<RefreshHint>,
-    swipe: Option<SwipeDir>,
-    clean: Vec<Rect>,
-    /// 逻辑画面尺寸 (横屏时与 panel 互换)
+    redraw: bool,
     width: u32,
     height: u32,
-    /// 面板 (竖屏) 尺寸
-    panel: (u32, u32),
-    orientation: Orientation,
-    /// 重力感应报告的倒拿 (Oasis / Scribe)
-    upside_down: bool,
     next_instance: u64,
     timers: Timers,
     toast: Option<(String, std::time::Instant)>,
@@ -559,7 +438,7 @@ impl<A: App> Cx<'_, A> {
             text.into(),
             std::time::Instant::now() + Duration::from_secs(2),
         ));
-        self.request_redraw(RefreshHint::Ui);
+        self.request_redraw();
     }
 }
 
@@ -575,9 +454,6 @@ impl<A: App> Runtime<A> {
         }
     }
     fn draw_toast(&mut self, frame: &mut Bitmap) {
-        if !self.app.shortcuts_enabled() {
-            self.toast = None;
-        }
         if let Some((text, _)) = &self.toast {
             self.app
                 .draw_toast(frame, &self.fonts, &mut self.glyphs, text);
@@ -592,33 +468,13 @@ impl<A: App> Runtime<A> {
             hits: Hits::default(),
             tasks: Tasks::with_lanes(NET_WORKERS, 1, waker.clone()),
             alive: Alive::default(),
-            redraw: None,
-            swipe: None,
-            clean: Vec::new(),
+            redraw: false,
             width: panel.0,
             height: panel.1,
-            panel,
-            orientation: Orientation::Portrait,
-            upside_down: false,
             next_instance: 0,
             timers: Timers::default(),
             toast: None,
         }
-    }
-
-    /// 按页面要求的方向更新逻辑尺寸 (设备层的旋转由主循环在下一次重绘前跟上)。
-    fn orient_for(&mut self, page: &dyn Page<A>) {
-        if let Some(o) = page.orientation(&self.app) {
-            self.orientation = o;
-            (self.width, self.height) = o.rotation().logical_size(self.panel);
-        }
-    }
-
-    /// 逻辑画面相对面板的旋转 (阅读方向 + 倒拿)。
-    fn rotation(&self) -> Rotation {
-        self.orientation
-            .rotation()
-            .then(Rotation::new(if self.upside_down { 2 } else { 0 }))
     }
 
     fn cx(&mut self, instance: u64) -> Cx<'_, A> {
@@ -635,8 +491,6 @@ impl<A: App> Runtime<A> {
             tasks: &self.tasks,
             alive: &self.alive,
             redraw: &mut self.redraw,
-            swipe: &mut self.swipe,
-            clean: &mut self.clean,
             timers: &mut self.timers,
             toast: &mut self.toast,
         }
@@ -657,48 +511,6 @@ struct Stack<A> {
 }
 
 impl<A: App> Stack<A> {
-    /// 角落按当前视图的逻辑坐标判断, 输入层已处理横屏与倒拿。
-    /// 两端都在角落才消费长按, 不影响普通点按、滑动和其它区域的长按。
-    fn shortcut(&mut self, rt: &mut Runtime<A>, event: &InputEvent, frame: &Bitmap) -> bool {
-        let InputEvent::Gesture(g) = event else {
-            return false;
-        };
-        if g.kind != GestureKind::Long || !rt.app.shortcuts_enabled() {
-            return false;
-        }
-        let side = frame.width().min(frame.height()) / 12;
-        let corners = [
-            Rect::new(0, 0, side, side),
-            Rect::new(
-                (frame.width() - side) as i32,
-                (frame.height() - side) as i32,
-                side,
-                side,
-            ),
-        ];
-        let Some(corner) = corners.iter().position(|r| {
-            r.contains(Point {
-                x: g.start.0,
-                y: g.start.1,
-            }) && r.contains(Point {
-                x: g.end.0,
-                y: g.end.1,
-            })
-        }) else {
-            return false;
-        };
-        if corner == 0 {
-            if let Some(text) = rt.app.screenshot(frame) {
-                rt.toast = Some((text, std::time::Instant::now() + Duration::from_secs(2)));
-                rt.redraw_ui();
-            }
-        } else {
-            rt.swipe = None;
-            rt.redraw = Some(RefreshHint::Flash);
-        }
-        true
-    }
-
     fn top(&mut self) -> &mut Entry<A> {
         self.entries.last_mut().expect("page stack never empty")
     }
@@ -708,8 +520,6 @@ impl<A: App> Stack<A> {
         rt.alive.set(self.entries.iter().map(|e| e.instance));
         let top = self.top();
         let instance = top.instance;
-        // 先换好方向: 页面在 enter 里就能按新的宽高排版
-        rt.orient_for(&*top.page);
         top.page.enter(&mut rt.cx(instance), returning);
         rt.redraw_ui();
     }
@@ -722,10 +532,6 @@ impl<A: App> Stack<A> {
 
     /// 执行导航; 返回 false 表示应退出。
     fn apply(&mut self, rt: &mut Runtime<A>, transition: Transition<A>) -> bool {
-        let nav_flash = matches!(
-            transition,
-            Transition::Push(_) | Transition::Replace(_) | Transition::Back | Transition::Home
-        );
         match transition {
             Transition::None => {}
             Transition::Push(page) => {
@@ -775,18 +581,6 @@ impl<A: App> Stack<A> {
             Transition::Exit => {
                 self.leave_top(rt);
                 return false;
-            }
-        }
-        if nav_flash && self.top().page.flash_on_enter() {
-            // 流畅模式导航不主动闪刷; 经典模式保留夜间闪刷。
-            let hint = if rt.app.ui_refresh_mode() == UiRefreshMode::Classic && rt.app.theme().night
-            {
-                RefreshHint::Flash
-            } else {
-                RefreshHint::Ui
-            };
-            if rt.redraw.is_none_or(|h| h.strength() < hint.strength()) {
-                rt.redraw = Some(hint);
             }
         }
         true
@@ -845,12 +639,7 @@ impl<A: App> Stack<A> {
 
 impl<A: App> Runtime<A> {
     fn redraw_ui(&mut self) {
-        if self
-            .redraw
-            .map_or(true, |h| h.strength() < RefreshHint::Ui.strength())
-        {
-            self.redraw = Some(RefreshHint::Ui);
-        }
+        self.redraw = true;
     }
 }
 
@@ -864,9 +653,7 @@ pub fn render_once<A: App>(
     frame: &mut Bitmap,
 ) {
     let tasks: Tasks<Delivery<A>> = Tasks::new(1, Waker::new().expect("waker"));
-    let mut redraw = None;
-    let mut swipe = None;
-    let mut clean = Vec::new();
+    let mut redraw = false;
     let mut timers = Timers::default();
     let mut toast = None;
     let alive = Alive::default();
@@ -886,8 +673,6 @@ pub fn render_once<A: App>(
         tasks: &tasks,
         alive: &alive,
         redraw: &mut redraw,
-        swipe: &mut swipe,
-        clean: &mut clean,
         timers: &mut timers,
         toast: &mut toast,
     };
@@ -895,70 +680,23 @@ pub fn render_once<A: App>(
 }
 
 static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// 主循环的唤醒 eventfd (-1 = 没有)。信号处理函数往里写, 免得信号落在 STOP 检查之后、poll 之前时 poll 一睡就是一分钟。
-#[cfg(target_os = "linux")]
-static WAKE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
-#[cfg(unix)]
-extern "C" fn on_signal(_: libc::c_int) {
+/// 请求主循环退出（`nativeStop` / Activity 销毁时由平台层调用）。
+pub fn request_stop() {
     STOP.store(true, std::sync::atomic::Ordering::SeqCst);
-    // 只用 async-signal-safe 的操作: 原子读 + write (不分配、不加锁); errno 原样恢复
-    #[cfg(target_os = "linux")]
-    unsafe {
-        let fd = WAKE_FD.load(std::sync::atomic::Ordering::SeqCst);
-        if fd >= 0 {
-            let errno = *libc::__errno_location();
-            let one: u64 = 1;
-            libc::write(fd, &one as *const u64 as *const libc::c_void, 8);
-            *libc::__errno_location() = errno;
-        }
-    }
+    kn_platform::wake();
 }
 
-/// `run` 期间让信号处理函数能唤醒主循环; drop 时先撤掉 fd, 再关 eventfd。
-struct SignalWake;
-
-impl SignalWake {
-    fn install(waker: &Waker) -> Self {
-        #[cfg(target_os = "linux")]
-        WAKE_FD.store(waker.fd(), std::sync::atomic::Ordering::SeqCst);
-        let _ = waker;
-        SignalWake
-    }
+/// 是否已请求退出。
+pub fn stop_requested() -> bool {
+    STOP.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-impl Drop for SignalWake {
-    fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
-        WAKE_FD.store(-1, std::sync::atomic::Ordering::SeqCst);
-    }
+/// 清掉退出请求（新一次 `run` 前）。
+pub fn clear_stop() {
+    STOP.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
-fn install_signal_handlers() {
-    #[cfg(unix)]
-    unsafe {
-        let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        libc::signal(libc::SIGTERM, handler);
-        libc::signal(libc::SIGINT, handler);
-    }
-}
-
-fn minute_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() / 60)
-        .unwrap_or(0)
-}
-
-fn ms_to_next_minute() -> u64 {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let into = (now.as_millis() % 60_000) as u64;
-    60_000 - into + 50
-}
-
-/// 等待事件; 返回 (输入就绪, 电源就绪, 唤醒就绪)。主机上 (非 unix) 简单睡眠。
 /// 启动画面还在屏幕上: 只收后台结果, 等首页 `ready` 或 `App::startup_hold` 到时 (输入留给主循环)。
 fn hold_startup<A: App>(rt: &mut Runtime<A>, stack: &mut Stack<A>, waker: &Waker) {
     let hold = rt.app.startup_hold();
@@ -987,75 +725,8 @@ fn hold_startup<A: App>(rt: &mut Runtime<A>, stack: &mut Stack<A>, waker: &Waker
 }
 
 fn wait_waker(waker: &Waker, timeout_ms: u64) -> bool {
-    #[cfg(unix)]
-    {
-        let mut fd = libc::pollfd {
-            fd: waker.fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let rc = unsafe { libc::poll(&mut fd, 1, timeout_ms.min(i32::MAX as u64) as libc::c_int) };
-        rc > 0 && fd.revents != 0
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = waker;
-        std::thread::sleep(Duration::from_millis(timeout_ms.min(20)));
-        true
-    }
-}
-
-fn wait(
-    input: &InputReader,
-    power: &PowerMonitor,
-    waker: &Waker,
-    timeout_ms: u64,
-) -> (bool, bool, bool) {
-    #[cfg(unix)]
-    {
-        let mut fds: Vec<libc::pollfd> = Vec::new();
-        for fd in input.fds() {
-            fds.push(libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            });
-        }
-        let input_count = fds.len();
-        let power_fd = power.fd();
-        if let Some(fd) = power_fd {
-            fds.push(libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            });
-        }
-        let waker_fd = waker.fd();
-        let waker_index = fds.len();
-        if waker_fd >= 0 {
-            fds.push(libc::pollfd {
-                fd: waker_fd,
-                events: libc::POLLIN,
-                revents: 0,
-            });
-        }
-        let timeout = timeout_ms.min(i32::MAX as u64) as libc::c_int;
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
-        if rc <= 0 {
-            // 超时或 EINTR (信号)
-            return (false, false, false);
-        }
-        let input_ready = fds[..input_count].iter().any(|p| p.revents != 0);
-        let power_ready = power_fd.is_some() && fds[input_count].revents != 0;
-        let waker_ready = waker_fd >= 0 && fds[waker_index].revents != 0;
-        (input_ready, power_ready, waker_ready)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (input, power, waker);
-        std::thread::sleep(Duration::from_millis(timeout_ms.min(20)));
-        (true, true, true)
-    }
+    let _ = waker;
+    kn_platform::wait_for_events(Duration::from_millis(timeout_ms.max(1)))
 }
 
 /// 主机上驱动页面的最小运行时 (预览与测试用): 处理导航、投递后台结果、跑空闲工作,
@@ -1096,10 +767,6 @@ impl<A: App> Headless<A> {
     /// 把输入事件交给当前页; 返回 false 表示应用请求退出。
     /// 先渲染一次当前页 (与设备上一致: 用户点的是屏幕上最新的画面, 命中区域随渲染登记)。
     pub fn input(&mut self, event: &InputEvent) -> bool {
-        let (frame, _) = self.frame();
-        if self.stack.shortcut(&mut self.rt, event, &frame) {
-            return true;
-        }
         let top = self.stack.top();
         let instance = top.instance;
         let transition = top.page.on_input(&mut self.rt.cx(instance), event);
@@ -1136,14 +803,14 @@ impl<A: App> Headless<A> {
     }
 
     /// 渲染当前页到新帧, 返回 (帧, 待处理的重绘提示)。
-    pub fn frame(&mut self) -> (Bitmap, Option<RefreshHint>) {
+    pub fn frame(&mut self) -> (Bitmap, bool) {
         self.rt.expire_toast();
         let want = self.stack.top().page.wants_backdrop();
         if want != Backdrop::None {
             let bg = if want == Backdrop::CleanFrame {
                 self.last_frame.clone()
             } else if want == Backdrop::Screen {
-                // Headless has no physical framebuffer (e.g. a system screensaver).
+                // Use the last rendered frame in headless tests.
                 None
             } else {
                 let n = self.stack.entries.len();
@@ -1163,7 +830,6 @@ impl<A: App> Headless<A> {
             self.stack.top().page.set_backdrop(bg);
         }
         let top = self.stack.top();
-        self.rt.orient_for(&*top.page);
         let mut frame = self.last_frame.take().unwrap_or_else(|| {
             Bitmap::new(
                 self.rt.width,
@@ -1184,17 +850,10 @@ impl<A: App> Headless<A> {
         self.rt.hits.clear();
         let instance = top.instance;
         top.page.render(&mut self.rt.cx(instance), &mut frame);
-        let mut hint = self.rt.redraw.take();
-        if let Some(rendered) = top.page.refresh_hint() {
-            if hint.is_none_or(|h| h.strength() < rendered.strength()) {
-                hint = Some(rendered);
-            }
-        }
-        self.rt.clean.clear();
-        top.page.presented();
+        let requested = std::mem::take(&mut self.rt.redraw);
         self.last_frame = Some(frame.clone());
         self.rt.draw_toast(&mut frame);
-        (frame, hint)
+        (frame, requested)
     }
 
     pub fn app(&mut self) -> &mut A {
@@ -1206,39 +865,31 @@ impl<A: App> Headless<A> {
     }
 }
 
-/// 运行主循环直到 `Transition::Exit` 或收到 SIGTERM/SIGINT。
+/// 运行主循环直到 `Transition::Exit`、`request_stop()` 或 `LifecycleEvent::Background` 后的
+/// `nativeStop`。
 ///
-/// 循环每轮:
-/// 1. 计算超时 (见 lib.rs 文档), `poll` 输入/电源/唤醒 fd。
-/// 2. 电源事件: GoingToScreenSaver → app.on_suspend、释放输入 grab、`power.release_framework()`;
-///    OutOfScreenSaver → `power.reclaim_framework()`、grab、display.reinit、scheduler.invalidate、Flash 重绘、app.on_resume。
-///    休眠期间忽略输入、不刷新屏幕。
-/// 3. 输入事件: Down → 按下反馈 (反相 + A2, 只在 feedback 区域); 其它 → 当前页 on_input → 执行 Transition。
+/// 每轮：
+/// 1. 计算超时（定时器、提示条），在平台事件总线上阻塞等待（Android：
+///    触摸 / 生命周期 / 输入法事件共用一个条件变量），不 poll 任何 fd。
+/// 2. 生命周期：`Background` → `page.on_suspend` + `app.on_suspend`（落盘进度）并暂停重绘；
+///    回到前台或窗口尺寸变化时，重建 View 的画面。
+/// 3. 触摸：原始 `Touch` 经 [`InputReader`] 转成手势（含按下反馈），再交给当前页；
+///    输入法事件（文本/回车/退格）直接转交当前页。
 /// 4. 投递后台结果。
-/// 5. 分钟变化 → app.on_minute。
-/// 6. 若有重绘请求: 页面 render 到后备缓冲, scheduler.plan → display.present → scheduler.commit。
-/// 7. 无事件且无手指按下时, 让当前页面做一次空闲工作。
+/// 5. 在应用内完成布局，提交变化的像素到 Android Bitmap。
+/// 6. 无事件且无手指按下时，让当前页面做一次空闲工作。
 pub fn run<A: App>(
     app: A,
-    mut display: Box<dyn Display>,
+    size: (u32, u32),
     fonts: FontStore,
     mut input: InputReader,
-    mut power: PowerMonitor,
-    mut scheduler: RefreshScheduler,
 ) -> std::io::Result<()> {
-    install_signal_handlers();
-    let info = display.info().clone();
+    clear_stop();
     let waker = Waker::new()?;
-    let _signal_wake = SignalWake::install(&waker);
-    let mut rt = Runtime::new(app, fonts, (info.width, info.height), &waker);
-    // 启动时已倒拿 (main 按重力感应设好了显示与输入)
-    rt.upside_down = display.rotation().quarter_turns() == 2;
-    let mut applied = rt.rotation();
+    let mut rt = Runtime::new(app, fonts, size, &waker);
     let home = rt.app.home_page();
     let entry = rt.new_entry(home);
-    let mut stack = Stack {
-        entries: vec![entry],
-    };
+    let mut stack = Stack { entries: vec![entry] };
     stack.enter_top(&mut rt, false);
     let top = stack.top().instance;
     A::on_start(&mut rt.cx(top));
@@ -1246,69 +897,46 @@ pub fn run<A: App>(
 
     let mut frame = Bitmap::new(rt.width, rt.height, rt.app.theme().background);
     let mut events: Vec<InputEvent> = Vec::new();
-    let mut power_events: Vec<PowerEvent> = Vec::new();
-    let mut sleeping = false;
-    let mut last_minute = minute_now();
+    let mut gestures: Vec<InputEvent> = Vec::new();
+    let mut lifecycle: Vec<LifecycleEvent> = Vec::new();
+    let mut paused = false;
     // 按下反馈是否已经画在屏幕上 (需要随后的正常重绘把它还原)
     let mut feedback_shown = false;
     let mut frame_valid = false;
-    // 上一帧的配色: 日间/夜间切换后几乎每个像素都反转, 局部刷新残影很重, 要闪刷一次
-    let mut last_theme = rt.app.theme();
-    scheduler.set_background(last_theme.background);
-    // 夜间模式交给驱动反色 (支持时), 驱动随之换用夜间波形
-    display.set_night(last_theme.night);
-    if !rt.app.startup_hold().is_zero() {
-        // 屏幕上是启动画面, 调度器以为是空白: 第一帧整屏写入并闪刷
-        scheduler.invalidate();
-        rt.redraw = Some(RefreshHint::Flash);
-    }
-    // 电源键按下时刻: 框架进程 (awesome 等) 被我们 SIGSTOP 时, powerd 进入屏保要向 winmgr 查询,
-    // 查询会一直挂到超时, 设备根本睡不下去 (KPW5 FW 5.17 实测)。所以一看到电源键按下就先 SIGCONT 框架,
-    // 让 powerd 的流程走完; 若 POWER_KEY_GRACE 内没进入屏保, 再暂停框架并重画。
-    let mut power_key_at: Option<std::time::Instant> = None;
+    let mut cache = FrameCache::new(rt.width, rt.height);
+    rt.redraw = true;
     let mut wants_idle = true;
-    let _ = input.grab();
 
     loop {
-        if STOP.load(std::sync::atomic::Ordering::SeqCst) {
+        if stop_requested() {
             stack.leave_top(&mut rt);
             break;
         }
 
         // 1. 等待
         rt.expire_toast();
-        let mut timeout = ms_to_next_minute();
+        let mut timeout = 3_600_000u64;
         if let Some((_, until)) = &rt.toast {
-            timeout = timeout.min(
-                until
-                    .saturating_duration_since(std::time::Instant::now())
-                    .as_millis() as u64,
-            );
+            timeout = timeout.min(until.saturating_duration_since(std::time::Instant::now()).as_millis() as u64);
         }
         if let Some(ms) = rt.timers.next_ms() {
             timeout = timeout.min(ms);
         }
-        if let Some(deadline) = power.next_deadline_ms() {
-            timeout = timeout.min(deadline);
-        }
-        if let Some(at) = power_key_at {
-            timeout = timeout.min(POWER_KEY_GRACE.saturating_sub(at.elapsed()).as_millis() as u64);
-        }
-        if rt.redraw.is_some() || (wants_idle && !sleeping && !input.touch_active()) {
+        if paused {
+            // 后台不触发计时器。到期的阅读进度任务不能令 wait 不断零超时。
+            timeout = 3_600_000;
+        } else if rt.redraw || (wants_idle && !input.touch_active()) {
             timeout = 0;
         }
-        let (input_ready, _power_ready, waker_ready) = wait(&input, &power, &waker, timeout);
-        if waker_ready {
-            waker.drain();
-        }
+        kn_platform::wait_for_events(Duration::from_millis(timeout));
 
-        // 2. 电源
-        power_events.clear();
-        power.poll_events(&mut power_events);
-        for event in power_events.drain(..) {
+        // 2. 生命周期
+        lifecycle.clear();
+        kn_platform::drain_lifecycle(&mut lifecycle);
+        for event in lifecycle.drain(..) {
             match event {
-                PowerEvent::GoingToScreenSaver if !sleeping => {
-                    sleeping = true;
+                LifecycleEvent::Background if !paused => {
+                    paused = true;
                     frame_valid = false;
                     rt.toast = None;
                     let top = stack.top();
@@ -1316,58 +944,15 @@ pub fn run<A: App>(
                     top.page.on_suspend(&mut rt.cx(instance));
                     rt.app.on_suspend();
                     input.reset();
-                    let _ = input.ungrab();
-                    let sleep_screen = rt.app.sleep_screen();
-                    let custom_screen = sleep_screen.is_some();
-                    if custom_screen {
-                        // 电源键可能已临时放行整个框架; 画封面前重新暂停窗口管理器, 其余服务继续处理休眠。
-                        power.release_framework_for_sleep(true);
-                    }
-                    if let Some(mut page) = sleep_screen {
-                        // 窗口管理器保持暂停, 封面不会被随后绘制的原生主页覆盖 (唤醒后整屏重画)。
-                        let started = std::time::Instant::now();
-                        if applied.swaps_axes() {
-                            // 横屏阅读中休眠: 屏保 (封面) 按竖屏画; 唤醒后的重绘再转回页面要的方向
-                            rt.orientation = Orientation::Portrait;
-                            (rt.width, rt.height) = rt.panel;
-                            applied = rt.rotation();
-                            display.set_rotation(applied);
-                            input.set_rotation(applied);
-                            frame = Bitmap::new(rt.width, rt.height, rt.app.theme().background);
-                            scheduler.resize(rt.width, rt.height);
-                        }
-                        frame.fill_rect(frame.bounds(), rt.app.theme().background);
-                        rt.hits.clear();
-                        page.render(&mut rt.cx(0), &mut frame);
-                        scheduler.invalidate();
-                        for req in scheduler.plan(&frame, RefreshHint::Flash) {
-                            let _ = display.present(&frame, &req);
-                        }
-                        scheduler.invalidate();
-                        log::info!("[sleep] 屏保 {} ms", started.elapsed().as_millis());
-                    }
-                    // 系统界面 (屏保 / 唤醒后的锁屏) 不该被反色; 唤醒回来再开
-                    display.set_night(false);
-                    if !custom_screen {
-                        power.release_framework();
-                    }
                 }
-                PowerEvent::OutOfScreenSaver if sleeping => {
-                    sleeping = false;
+                LifecycleEvent::Foreground if paused => {
+                    paused = false;
                     frame_valid = false;
-                    power_key_at = None;
-                    power.reclaim_framework();
-                    // 给系统一点时间恢复背光/电源, 与 Python 版一致
-                    std::thread::sleep(Duration::from_millis(350));
                     input.reset();
-                    let _ = input.grab();
-                    let _ = display.reinit();
-                    display.set_night(rt.app.theme().night);
-                    scheduler.invalidate();
+                    cache.invalidate();
                     rt.app.on_resume();
                     let entry = stack.top();
                     entry.page.on_resume(&mut rt.cx(entry.instance));
-                    // 应用唤醒后要盖的页面 (例如锁屏) 在第一帧之前压栈, 原页面不会先露出来
                     let top = stack.top().page.id();
                     match rt.app.take_transition(top) {
                         Transition::None | Transition::Exit => {}
@@ -1375,113 +960,48 @@ pub fn run<A: App>(
                             stack.apply(&mut rt, transition);
                         }
                     }
-                    rt.redraw = Some(RefreshHint::Flash);
+                    rt.redraw = true;
+                }
+                LifecycleEvent::Resize { width, height } => {
+                    if (width, height) != (rt.width, rt.height) {
+                        rt.width = width;
+                        rt.height = height;
+                        input.reset();
+                        frame = Bitmap::new(rt.width, rt.height, rt.app.theme().background);
+                        cache = FrameCache::new(width, height);
+                    }
+                    // Activity 重建时，同尺寸也可能是全新的空位图。
+                    cache.invalidate();
+                    frame_valid = false;
+                    feedback_shown = false;
+                    rt.redraw = true;
                 }
                 _ => {}
             }
         }
 
-        if let Some(at) = power_key_at {
-            if sleeping {
-                // 已进入屏保, 后续由 OutOfScreenSaver 接管
-                power_key_at = None;
-            } else if at.elapsed() >= POWER_KEY_GRACE {
-                // 这次按键没有引起休眠: 重新暂停框架, 框架运行期间可能改写过屏幕, 整屏重画
-                power_key_at = None;
-                power.reclaim_framework();
-                let _ = display.reinit();
-                scheduler.invalidate();
-                rt.redraw = Some(RefreshHint::Flash);
-            }
-        }
-
         // 3. 输入
-        if input_ready {
-            events.clear();
-            let _ = input.read(&mut events);
-            if sleeping {
-                events.clear();
+        events.clear();
+        kn_platform::drain_input(&mut events);
+        for event in events.drain(..) {
+            if paused {
+                continue;
             }
-            for event in events.drain(..) {
-                log::debug!("[input] {:?}", event);
-                // 有人在用: 重置系统的屏幕超时 (见 PowerMonitor::user_activity)
-                power.user_activity();
-                if let InputEvent::Key {
-                    code: KeyCode::Power,
-                    pressed: true,
-                } = event
-                {
-                    if !sleeping && power_key_at.is_none() {
-                        power.release_framework();
-                        power_key_at = Some(std::time::Instant::now());
-                    }
-                    continue;
+            wants_idle = true;
+            // 原始触摸 → 手势（放下反馈与普通事件在同一条路径上）
+            if let InputEvent::Touch { action, x, y, time_ms } = event {
+                gestures.clear();
+                input.feed(action, x, y, time_ms, &mut gestures);
+                for g in gestures.drain(..) {
+                    dispatch(&mut rt, &mut stack, &mut cache, &mut feedback_shown, &g);
                 }
-                if let InputEvent::Rotation { upside_down: ud } = event {
-                    // KOReader 的 rotation_map: 倒拿时画面翻转 180°, 触摸镜像, 翻页键互换 (重绘前生效)
-                    if rt.upside_down != ud {
-                        rt.upside_down = ud;
-                        rt.redraw = Some(RefreshHint::Flash);
-                    }
-                    continue;
-                }
-                if let InputEvent::Key {
-                    code: KeyCode::Home,
-                    pressed: true,
-                } = event
-                {
-                    // Kindle Touch 的实体 Home 键 (KOReader: 回主页)
-                    if !stack.apply(&mut rt, Transition::Home) {
-                        return Ok(());
-                    }
-                    wants_idle = true;
-                    continue;
-                }
-                if stack.shortcut(&mut rt, &event, &frame) {
-                    if feedback_shown {
-                        rt.redraw_ui();
-                        feedback_shown = false;
-                    }
-                    wants_idle = true;
-                    continue;
-                }
-                if let InputEvent::Gesture(g) = &event {
-                    if g.kind == GestureKind::Down {
-                        let p = Point {
-                            x: g.start.0,
-                            y: g.start.1,
-                        };
-                        if let Some((rect, radius)) = rt.hits.feedback_shape_at(p) {
-                            // 只在调度器的屏幕副本上反相这一块并只刷这一块 (不拷整屏、不做整屏差分)
-                            if let Some(req) = scheduler.press(rect, radius) {
-                                if display.present(scheduler.screen(), &req).is_err() {
-                                    // 副本已经反相了, 屏幕上不一定: 下一次整屏刷新
-                                    scheduler.invalidate();
-                                }
-                                feedback_shown = true;
-                            }
-                        }
-                    }
-                }
-                let top = stack.top();
-                let instance = top.instance;
-                let transition = top.page.on_input(&mut rt.cx(instance), &event);
-                if !stack.apply(&mut rt, transition) {
-                    return Ok(());
-                }
-                if let InputEvent::Gesture(g) = &event {
-                    if g.kind != GestureKind::Down && feedback_shown {
-                        // 抬起后无论页面是否变化都要重绘一次, 把反相还原
-                        rt.redraw_ui();
-                        feedback_shown = false;
-                    }
-                }
-                wants_idle = true;
+                continue;
             }
+            dispatch(&mut rt, &mut stack, &mut cache, &mut feedback_shown, &event);
         }
 
         // 4. 定时器与后台结果
-        if !sleeping && stack.fire_timers(&mut rt) {
+        if !paused && stack.fire_timers(&mut rt) {
             wants_idle = true;
         }
         for delivery in rt.tasks.drain() {
@@ -1489,68 +1009,23 @@ pub fn run<A: App>(
             wants_idle = true;
         }
 
-        if !sleeping {
+        if !paused {
             stack.settle_navigation(&mut rt);
         }
 
-        // 5. 时钟
-        let minute = minute_now();
-        if minute != last_minute {
-            last_minute = minute;
-            if !sleeping && rt.app.on_minute() {
-                rt.redraw_ui();
-            }
-        }
-
-        // 6. 重绘
-        if let Some(mut hint) = rt.redraw.take() {
-            if !sleeping {
-                let theme = rt.app.theme();
-                scheduler.set_ui_mode(rt.app.ui_refresh_mode());
-                scheduler.set_reading_refresh(rt.app.full_refresh_every(), rt.app.flash_every_turn());
-                scheduler.set_background(theme.background);
-                if theme != last_theme {
-                    last_theme = theme;
-                    display.set_night(theme.night);
-                    hint = RefreshHint::Flash;
-                }
-                // 方向变了 (进入/离开横屏阅读页、阅读页里切换、倒拿): 显示与触摸跟着转, 整屏重画
-                rt.orient_for(&*stack.top().page);
-                let rotation = rt.rotation();
-                if rotation != applied {
-                    applied = rotation;
-                    display.set_rotation(rotation);
-                    input.set_rotation(rotation);
-                    if (frame.width(), frame.height()) != (rt.width, rt.height) {
-                        frame = Bitmap::new(rt.width, rt.height, rt.app.theme().background);
-                        frame_valid = false;
-                        scheduler.resize(rt.width, rt.height);
-                    }
-                    scheduler.invalidate();
-                    hint = RefreshHint::Flash;
-                    rt.swipe = None;
-                    feedback_shown = false;
-                }
-                // 弹窗式页面: 先取背景。屏幕上的画面读回后当作 "已显示" 的内容, 只刷新弹窗那块 (不闪)
+        // 5. 重绘
+        if std::mem::take(&mut rt.redraw) {
+            if !paused {
                 let want = stack.top().page.wants_backdrop();
                 if want != Backdrop::None {
                     let mut bg = Bitmap::new(rt.width, rt.height, rt.app.theme().background);
                     let got = match want {
                         Backdrop::Screen | Backdrop::CleanFrame => {
-                            let ok = display.read_back(&mut bg);
-                            if ok {
-                                // Diff against physical pixels. Only application dialogs
-                                // replace their background with the clean logical frame;
-                                // unlock dialogs must keep the actual screensaver.
-                                scheduler.adopt(&bg);
-                                if want == Backdrop::CleanFrame && frame_valid {
-                                    bg.blit(&frame, frame.bounds(), 0, 0);
-                                }
-                                if hint == RefreshHint::Flash {
-                                    hint = RefreshHint::Ui;
-                                }
+                            if frame_valid {
+                                let source = if want == Backdrop::CleanFrame { &frame } else { cache.screen() };
+                                bg.blit(source, source.bounds(), 0, 0);
                             }
-                            ok
+                            frame_valid
                         }
                         _ => {
                             let n = stack.entries.len();
@@ -1565,7 +1040,6 @@ pub fn run<A: App>(
                     };
                     stack.top().page.set_backdrop(got.then_some(bg));
                 }
-                let started = std::time::Instant::now();
                 let top = stack.top();
                 if !top.page.opaque() {
                     frame.fill_rect(frame.bounds(), rt.app.theme().background);
@@ -1574,64 +1048,20 @@ pub fn run<A: App>(
                 let instance = top.instance;
                 top.page.render(&mut rt.cx(instance), &mut frame);
                 frame_valid = true;
-                if let Some(rendered) = top.page.refresh_hint() {
-                    if rendered.strength() > hint.strength() {
-                        hint = rendered;
-                    }
-                }
                 // Keep the logical parent frame free of transient overlays (modal backdrop).
                 let mut overlay = rt.toast.as_ref().map(|_| frame.clone());
                 if let Some(image) = &mut overlay {
                     rt.draw_toast(image);
                 }
                 let displayed = overlay.as_ref().unwrap_or(&frame);
-                let rendered = started.elapsed();
-                let swipe = rt.swipe.take();
-                let clean = std::mem::take(&mut rt.clean);
-                let mut plan = scheduler.plan_with_clean(displayed, hint, &clean);
-                if let [req] = plan.as_mut_slice() {
-                    // 上层传递方向, 清理与动画的互斥统一由显示层执行。
-                    if display.info().supports_swipe
-                        && ((hint == RefreshHint::Turn && !req.flash)
-                            || (hint == RefreshHint::Flash && req.flash))
-                    {
-                        req.swipe = swipe;
-                    }
-                }
-                let planned = started.elapsed();
-                let mut submitted = !plan.is_empty();
-                for req in &plan {
-                    match display.present(displayed, req) {
-                        Ok(_) => scheduler.commit(displayed, req, hint),
-                        Err(_) => {
-                            submitted = false;
-                            scheduler.invalidate();
-                            break;
-                        }
-                    }
-                }
-                if submitted {
-                    top.page.presented();
-                }
-                if log::log_enabled!(log::Level::Debug) {
-                    log::debug!(
-                        "[frame] {:?} render {:.1} ms, plan {:.1} ms, present {:.1} ms, {:?}",
-                        hint,
-                        rendered.as_secs_f32() * 1e3,
-                        (planned - rendered).as_secs_f32() * 1e3,
-                        (started.elapsed() - planned).as_secs_f32() * 1e3,
-                        plan.iter()
-                            .map(|r| (r.rect, r.waveform, r.flash, r.swipe))
-                            .collect::<Vec<_>>()
-                    );
-                }
+                cache.submit(displayed);
                 wants_idle = true;
             }
             continue;
         }
 
-        // 7. 空闲工作
-        if wants_idle && !sleeping && !input.touch_active() {
+        // 6. 空闲工作
+        if wants_idle && !paused && !input.touch_active() {
             let top = stack.top();
             let instance = top.instance;
             wants_idle = top.page.on_idle(&mut rt.cx(instance));
@@ -1640,8 +1070,46 @@ pub fn run<A: App>(
     Ok(())
 }
 
+/// 把一个输入事件交给当前页；`Down` 先画按下反馈。
+fn dispatch<A: App>(
+    rt: &mut Runtime<A>,
+    stack: &mut Stack<A>,
+    cache: &mut FrameCache,
+    feedback_shown: &mut bool,
+    event: &InputEvent,
+) {
+    if let InputEvent::Gesture(g) = event {
+        if g.kind == GestureKind::Down {
+            let p = Point { x: g.start.0, y: g.start.1 };
+            if let Some((rect, radius)) = rt.hits.feedback_shape_at(p) {
+                if let Some(req) = cache.press(rect, radius) {
+                    if !kn_platform::present(cache.screen(), &[req]) {
+                        // 副本已经画了, 屏幕上不一定: 下一次整屏重画
+                        cache.invalidate();
+                    }
+                    *feedback_shown = true;
+                }
+            }
+        }
+    }
+    let top = stack.top();
+    let instance = top.instance;
+    let transition = top.page.on_input(&mut rt.cx(instance), event);
+    if !stack.apply(rt, transition) {
+        request_stop();
+    }
+    if let InputEvent::Gesture(g) = event {
+        if g.kind != GestureKind::Down && *feedback_shown {
+            // 抬起后无论页面是否变化都要重绘一次, 把按下态还原
+            rt.redraw_ui();
+            *feedback_shown = false;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use kn_render::Rect;
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
@@ -1651,8 +1119,6 @@ mod tests {
         /// 页面收到的消息 ("页面名:消息")
         log: Vec<String>,
         night: bool,
-        ui_mode: UiRefreshMode,
-        locked: bool,
     }
 
     impl App for TestApp {
@@ -1661,17 +1127,6 @@ mod tests {
         }
         fn theme(&self) -> Theme {
             Theme::new(self.night)
-        }
-        fn ui_refresh_mode(&self) -> UiRefreshMode {
-            self.ui_mode
-        }
-        fn screenshot(&mut self, frame: &Bitmap) -> Option<String> {
-            self.log
-                .push(format!("screenshot:{}x{}", frame.width(), frame.height()));
-            Some("saved".to_string())
-        }
-        fn shortcuts_enabled(&self) -> bool {
-            !self.locked
         }
         fn draw_toast(&self, frame: &mut Bitmap, _: &FontStore, _: &mut GlyphCache, _: &str) {
             frame.fill_rect(Rect::new(10, 10, 5, 5), 222);
@@ -1732,154 +1187,6 @@ mod tests {
 
     fn headless() -> Headless<TestApp> {
         Headless::new(TestApp::default(), FontStore::new(), 100, 100).unwrap()
-    }
-
-    #[test]
-    fn corner_shortcuts_follow_rotated_view_and_preserve_other_gestures() {
-        use kn_platform::Gesture;
-        let mut h = headless();
-        let panel = (758, 1024);
-        for q in 0..4 {
-            let rotation = Rotation::new(q);
-            let (w, height) = rotation.logical_size(panel);
-            let frame = Bitmap::new(w, height, 255);
-            for (point, screenshot) in [((2, 3), true), ((w as i32 - 3, height as i32 - 4), false)] {
-                let physical = rotation.to_panel_point(point, panel);
-                let g = Gesture {
-                    kind: GestureKind::Long,
-                    start: physical,
-                    end: physical,
-                    duration_ms: 700,
-                };
-                let event = InputEvent::Gesture(rotation.from_panel_gesture(g, panel));
-                h.rt.redraw = None;
-                h.rt.swipe = Some(SwipeDir::Left);
-                assert!(h.stack.shortcut(&mut h.rt, &event, &frame));
-                if screenshot {
-                    assert_eq!(
-                        h.app().log.pop().unwrap(),
-                        format!("screenshot:{w}x{height}")
-                    );
-                    assert_eq!(
-                        h.stack.entries.len(),
-                        1,
-                        "screenshot must not leave the page"
-                    );
-                    h.rt.toast.as_mut().unwrap().1 = std::time::Instant::now();
-                    h.rt.expire_toast();
-                    assert!(h.rt.toast.is_none());
-                } else {
-                    assert_eq!(h.rt.redraw, Some(RefreshHint::Flash));
-                    assert_eq!(h.rt.swipe, None);
-                    let scheduler = RefreshScheduler::new(w, height, Default::default());
-                    let plan = scheduler.plan(&frame, h.rt.redraw.unwrap());
-                    assert_eq!(plan.len(), 1);
-                    assert!(plan[0].flash && plan[0].swipe.is_none());
-                    assert_eq!(plan[0].rect, frame.bounds());
-                }
-            }
-            for (kind, point) in [
-                (GestureKind::Tap, (2, 3)),
-                (GestureKind::SwipeLeft, (2, 3)),
-                (GestureKind::Long, (w as i32 / 2, height as i32 / 2)),
-            ] {
-                let event = InputEvent::Gesture(Gesture {
-                    kind,
-                    start: point,
-                    end: point,
-                    duration_ms: 700,
-                });
-                assert!(!h.stack.shortcut(&mut h.rt, &event, &frame));
-            }
-        }
-    }
-
-    #[test]
-    fn shortcuts_preempt_modal_input_and_toast_stays_above_repaints() {
-        use kn_platform::Gesture;
-        struct Modal;
-        impl Page<TestApp> for Modal {
-            fn id(&self) -> PageId {
-                PageId(1)
-            }
-            fn render(&mut self, _: &mut Cx<TestApp>, frame: &mut Bitmap) {
-                frame.fill_rect(frame.bounds(), 70);
-            }
-            fn on_input(&mut self, _: &mut Cx<TestApp>, _: &InputEvent) -> Transition<TestApp> {
-                Transition::Exit
-            }
-        }
-        let mut h = headless();
-        h.push(Box::new(Modal));
-        let event = InputEvent::Gesture(Gesture {
-            kind: GestureKind::Long,
-            start: (2, 2),
-            end: (2, 2),
-            duration_ms: 700,
-        });
-        assert!(
-            h.input(&event),
-            "global screenshot must run before the modal's Exit"
-        );
-        assert_eq!(h.frame().0.get(10, 10), 222);
-        h.push(Box::new(Modal));
-        assert_eq!(
-            h.frame().0.get(10, 10),
-            222,
-            "new page repaint must not cover the global toast"
-        );
-        h.rt.app.locked = true;
-        assert_eq!(h.frame().0.get(10, 10), 70);
-        assert!(h.rt.toast.is_none());
-        for point in [(2, 2), (98, 98)] {
-            let event = InputEvent::Gesture(Gesture {
-                kind: GestureKind::Long,
-                start: point,
-                end: point,
-                duration_ms: 700,
-            });
-            let frame = Bitmap::new(100, 100, 255);
-            h.rt.redraw = None;
-            assert!(!h.stack.shortcut(&mut h.rt, &event, &frame));
-            assert!(h.rt.redraw.is_none() && h.rt.toast.is_none());
-        }
-        assert_eq!(
-            h.app().log.len(),
-            1,
-            "locked shortcuts must not capture a frame"
-        );
-        h.rt.app.locked = false;
-        assert!(h.input(&event));
-        assert_eq!(h.app().log.len(), 2);
-    }
-
-    #[test]
-    fn ordinary_navigation_does_not_flash_in_either_theme() {
-        for night in [false, true] {
-            let mut h = headless();
-            h.rt.app.night = night;
-            h.rt.redraw = None;
-            h.push(Box::new(TestPage::new("detail", |_| {})));
-            assert_eq!(h.rt.redraw.take(), Some(RefreshHint::Ui));
-            h.stack.apply(&mut h.rt, Transition::Back);
-            assert_eq!(h.rt.redraw.take(), Some(RefreshHint::Ui));
-            h.rt.app.ui_mode = UiRefreshMode::Classic;
-            h.push(Box::new(TestPage::new("classic", |_| {})));
-            assert_eq!(
-                h.rt.redraw.take(),
-                Some(if night {
-                    RefreshHint::Flash
-                } else {
-                    RefreshHint::Ui
-                })
-            );
-            let instance = h.stack.top().instance;
-            h.rt.cx(instance).request_ui_redraw(RefreshHint::Clean);
-            assert_eq!(h.rt.redraw.take(), Some(RefreshHint::Clean));
-            h.rt.app.ui_mode = UiRefreshMode::Smooth;
-            h.rt.cx(instance).request_ui_redraw(RefreshHint::Clean);
-            assert_eq!(h.rt.redraw.take(), Some(RefreshHint::Ui));
-        }
     }
 
     #[test]

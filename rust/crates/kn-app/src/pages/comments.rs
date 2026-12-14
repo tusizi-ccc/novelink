@@ -4,7 +4,7 @@ use kn_platform::{GestureKind, InputEvent};
 use kn_render::{Bitmap, Rect};
 use kn_ui::{
     keyboard::{EditorEvent, TextEditor},
-    Cx, Page, PageId, RefreshHint, Transition,
+    Cx, Page, PageId, Transition,
 };
 use serde_json::{json, Value};
 use std::any::Any;
@@ -54,7 +54,7 @@ impl Thread {
             self.replies.get(n - 1)
         }
     }
-    fn load(&mut self, cx: &mut Cx<Kindlia>) {
+    fn load(&mut self, cx: &mut Cx<Novelink>) {
         self.busy = true;
         self.replies.clear();
         self.lines.clear();
@@ -86,7 +86,7 @@ impl Thread {
             })())
         });
     }
-    fn change(&mut self, cx: &mut Cx<Kindlia>, target: usize, edit: bool, delete: bool) {
+    fn change(&mut self, cx: &mut Cx<Novelink>, target: usize, edit: bool, delete: bool) {
         if self.busy {
             return;
         }
@@ -133,7 +133,7 @@ impl Thread {
             )
         });
     }
-    fn layout(&mut self, cx: &mut Cx<Kindlia>) {
+    fn layout(&mut self, cx: &mut Cx<Novelink>) {
         if !self.lines.is_empty() {
             return;
         }
@@ -154,17 +154,17 @@ impl Thread {
             self.lines.push((Default::default(),n,false));
         }
     }
-    fn rows(cx: &Cx<Kindlia>) -> usize {
+    fn rows(cx: &Cx<Novelink>) -> usize {
         ((cx.height - cx.app.metrics.header_h() - cx.app.metrics.pager_h() - cx.app.metrics.margin)
             / (cx.app.metrics.body * 1.45) as u32)
             .max(1) as usize
     }
 }
-impl Page<Kindlia> for Thread {
+impl Page<Novelink> for Thread {
     fn id(&self) -> PageId {
         PageId(58)
     }
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, returning: bool) {
+    fn enter(&mut self, cx: &mut Cx<Novelink>, returning: bool) {
         if !returning {self.load(cx);}
     }
     fn wants_backdrop(&self) -> kn_ui::Backdrop {
@@ -179,7 +179,7 @@ impl Page<Kindlia> for Thread {
             p.set_backdrop(bg);
         }
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, f: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, f: &mut Bitmap) {
         if let Some((_, _, p)) = &mut self.picker {
             p.render(cx, f);
             return;
@@ -281,7 +281,11 @@ impl Page<Kindlia> for Thread {
             self.picker.is_none() && self.editing.is_none() && !self.busy,
         );
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, e: &InputEvent) -> Transition<Kindlia> {
+    fn leave(&mut self, _: &mut Cx<Novelink>) {
+        self.editor.finish();
+    }
+
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, e: &InputEvent) -> Transition<Novelink> {
         if tips::input(cx, e, &tips::COMMENTS) {
             return Transition::None;
         }
@@ -330,7 +334,7 @@ impl Page<Kindlia> for Thread {
                 choice::Event::Cancel => self.picker = None,
                 _ => {}
             }
-            cx.request_redraw(RefreshHint::Clean);
+            cx.request_redraw();
             return Transition::None;
         }
         if let Some((target, edit)) = self.editing {
@@ -340,7 +344,24 @@ impl Page<Kindlia> for Thread {
             }
             if hit(cx, e) == Some(1) {
                 self.editing = None;
-                cx.request_redraw(RefreshHint::Clean);
+                self.editor.finish();
+                cx.request_redraw();
+                return Transition::None;
+            }
+            // 系统输入法事件：文本整体替换 / 回车提交 / 退格等
+            if let Some(ev) = kn_ui::keyboard::editor_input(&mut self.editor, e) {
+                match ev {
+                    EditorEvent::Submit => {
+                        if !self.editor.text().trim().is_empty() {
+                            self.editing = None;
+                            self.editor.finish();
+                            self.change(cx, target, edit, false);
+                        }
+                        cx.request_redraw();
+                    }
+                    EditorEvent::Edited => cx.request_redraw(),
+                    EditorEvent::None => {}
+                }
                 return Transition::None;
             }
             if let InputEvent::Gesture(g) = e {
@@ -356,9 +377,10 @@ impl Page<Kindlia> for Thread {
                         && !self.editor.text().trim().is_empty()
                     {
                         self.editing = None;
+                        self.editor.finish();
                         self.change(cx, target, edit, false);
                     }
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 }
             }
             return Transition::None;
@@ -369,7 +391,7 @@ impl Page<Kindlia> for Thread {
                     crate::comment_format::Action::Toggle(key)=>{if !self.expanded.remove(&key){self.expanded.insert(key);}self.lines.clear();},
                     crate::comment_format::Action::Link(url)=>return Transition::Push(Box::new(text::TextPage::new("链接地址",&url))),
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             return Transition::None;
         }
@@ -416,10 +438,10 @@ impl Page<Kindlia> for Thread {
                 }
             }
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
         Transition::None
     }
-    fn on_message(&mut self, cx: &mut Cx<Kindlia>, msg: Box<dyn Any + Send>) {
+    fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
         let msg = match msg.downcast::<Replies>() {
             Ok(r) => {
                 self.busy = false;
@@ -431,7 +453,7 @@ impl Page<Kindlia> for Thread {
                     }
                     Err(e) => self.notice = e,
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -456,7 +478,7 @@ impl Page<Kindlia> for Thread {
                 }
                 Err(e) => self.notice = e,
             }
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
         }
     }
 }

@@ -5,14 +5,14 @@ use crate::{
     model::{NovelOutline, Page as ApiPage},
     repository::Loaded,
     store::ShelfEntry,
-    Kindlia,
+    Novelink,
 };
 use kn_platform::{GestureKind, InputEvent};
 use kn_render::{Bitmap, Rect};
 use kn_ui::{
     keyboard::{EditorEvent, TextEditor},
     widgets::{self, Ink},
-    Cx, Page, PageId, RefreshHint, Transition,
+    Cx, Page, PageId, Transition,
 };
 use std::any::Any;
 
@@ -24,7 +24,7 @@ struct FoldersResult(u64, Result<Vec<serde_json::Value>, String>);
 struct FavoredItemsResult(u64, Result<(Vec<FavoredBook>, usize), String>);
 struct FolderMutation(Result<(), String>);
 struct ExportResult(Result<String, String>);
-struct ShelfResult(Result<Vec<ShelfEntry>, String>);
+struct ShelfResult(u64, Result<Vec<ShelfEntry>, String>);
 struct ClearResult(Result<(), String>);
 struct CachedEpubsResult(Vec<crate::epub::CachedEpub>);
 struct DeleteEpubResult(Result<(), String>);
@@ -56,7 +56,7 @@ pub(super) enum PendingFolderAction {
 }
 fn art(
     art: &mut crate::cover_cache::Cache<Option<(crate::covers::Metadata, Bitmap)>>,
-    cx: &mut Cx<Kindlia>,
+    cx: &mut Cx<Novelink>,
     key: &crate::model::NovelKey,
     size: (u32, u32),
 ) -> String {
@@ -171,11 +171,11 @@ impl LibraryPage {
             covers: Default::default(),
         }
     }
-    pub(super) fn shelf_rows(&self, cx: &Cx<Kindlia>) -> usize {
+    fn shelf_rows(&self, cx: &Cx<Novelink>, has_progress: bool) -> usize {
         let m = cx.app.metrics;
         let gap = m.section_gap();
         let mut top = m.header_h() + gap;
-        if !self.discover && !self.history && !self.local && self.shelf.iter().any(|b| b.progress.is_some()) {
+        if !self.discover && !self.history && !self.local && has_progress {
             top += (m.touch as f32 * 2.15) as u32 + gap;
         }
         if !self.discover && !self.history && !self.local {
@@ -209,7 +209,7 @@ impl LibraryPage {
             None
         }
     }
-    fn load(&mut self, cx: &mut Cx<Kindlia>, refresh: bool) {
+    fn load(&mut self, cx: &mut Cx<Novelink>, refresh: bool) {
         let m = cx.app.metrics;
         let gap = m.section_gap();
         if self.discover {
@@ -252,8 +252,11 @@ impl LibraryPage {
             let store = repo.store.clone();
             cx.spawn_local(move || CachedEpubsResult(crate::epub::list_cached(&store)));
         } else {
-            let store = repo.store.clone();
-            cx.spawn_local(move || ShelfResult(store.shelf()));
+            let generation = self.generation;
+            if self.history || !repo.api.signed_in() {
+                let store = repo.store.clone();
+                cx.spawn_local(move || ShelfResult(generation, store.shelf()));
+            }
             if !self.history && !self.local {
                 if !repo.api.signed_in() {
                     self.folders.clear();
@@ -262,16 +265,15 @@ impl LibraryPage {
                     self.pages = 1;
                     self.page = 0;
                     self.notice = "登录后查看云端收藏夹".into();
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                     return;
                 }
-                self.rows = self.shelf_rows(cx);
+                let rows_with_progress = self.shelf_rows(cx, true);
+                let rows_without_progress = self.shelf_rows(cx, false);
                 let source = self.shelf_source;
                 let folder = self.active_folder.clone();
                 let sort = self.favored_sort;
                 let page = self.page;
-                let size = self.rows;
-                let generation = self.generation;
                 let poster = cx.page_poster();
                 let spawner = cx.spawner();
                 let parse_favored = |v: &serde_json::Value, is_wenku: bool, repo: &crate::repository::Repository| -> Result<(Vec<FavoredBook>, usize), String> {
@@ -339,6 +341,15 @@ impl LibraryPage {
                     Ok((out, pages))
                 };
                 cx.spawn_local_droppable(move || {
+                    // Resolve the card height before choosing a server page size. Otherwise
+                    // the first request can load more books than the View can show.
+                    let shelf = repo.store.shelf();
+                    let size = if shelf.as_ref().is_ok_and(|s| s.iter().any(|b| b.progress.is_some())) {
+                        rows_with_progress
+                    } else {
+                        rows_without_progress
+                    };
+                    poster.post(ShelfResult(generation, shelf));
                     let cache = ("folders", repo.api.username());
                     let value: Option<serde_json::Value> = repo.store.read_cache("cloud", &cache);
                     if let Some(folders) = value.as_ref().and_then(|v| {
@@ -411,10 +422,10 @@ impl LibraryPage {
                 });
             }
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
     }
 }
-impl Page<Kindlia> for LibraryPage {
+impl Page<Novelink> for LibraryPage {
     fn ready(&self) -> bool {
         !self.loading
             || !self.books.is_empty()
@@ -437,7 +448,7 @@ impl Page<Kindlia> for LibraryPage {
             10
         })
     }
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, _returning: bool) {
+    fn enter(&mut self, cx: &mut Cx<Novelink>, _returning: bool) {
         let m = cx.app.metrics;
         let gap = m.section_gap();
         if !_returning && !self.local && !self.discover && !self.history {
@@ -476,15 +487,19 @@ impl Page<Kindlia> for LibraryPage {
             p.set_backdrop(bg);
         }
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         self.render_view(cx, frame)
     }
 
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, event: &InputEvent) -> Transition<Kindlia> {
+    fn leave(&mut self, _: &mut Cx<Novelink>) {
+        self.editor.finish();
+    }
+
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
         self.handle_input(cx, event)
     }
 
-    fn on_message(&mut self, cx: &mut Cx<Kindlia>, msg: Box<dyn Any + Send>) {
+    fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
         let msg = match msg.downcast::<ArtResult>() {
             Ok(result) => {
                 let ArtResult(key, meta, result, failed) = *result;
@@ -492,7 +507,7 @@ impl Page<Kindlia> for LibraryPage {
                     let value = result.ok().map(|image| (meta, image));
                     self.art.finish(key, value, failed);
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(msg) => msg,
@@ -504,7 +519,7 @@ impl Page<Kindlia> for LibraryPage {
                     Ok(()) => self.load(cx, false),
                     Err(e) => self.notice = e,
                 };
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -520,7 +535,7 @@ impl Page<Kindlia> for LibraryPage {
                 } else {
                     String::new()
                 };
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -535,7 +550,7 @@ impl Page<Kindlia> for LibraryPage {
                     }
                     Err(e) => {
                         self.notice = e;
-                        cx.request_redraw(RefreshHint::Ui);
+                        cx.request_redraw();
                     }
                 }
                 return;
@@ -552,7 +567,7 @@ impl Page<Kindlia> for LibraryPage {
                     }
                     Err(e) => {
                         self.notice = e;
-                        cx.request_redraw(RefreshHint::Ui);
+                        cx.request_redraw();
                     }
                 }
                 return;
@@ -566,7 +581,7 @@ impl Page<Kindlia> for LibraryPage {
                     Ok(name) => cx.toast(&format!("已导出：exports/{name}")),
                     Err(e) => self.notice = e,
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -605,7 +620,7 @@ impl Page<Kindlia> for LibraryPage {
                         self.notice = e;
                     }
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(msg) => msg,
@@ -644,7 +659,7 @@ impl Page<Kindlia> for LibraryPage {
                         }
                     }
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -679,7 +694,7 @@ impl Page<Kindlia> for LibraryPage {
                         }
                     }
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -690,16 +705,19 @@ impl Page<Kindlia> for LibraryPage {
                     let failed = r.2;
                     self.covers.finish(r.0, r.1.ok(), failed);
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
         };
         if let Ok(result) = msg.downcast::<ShelfResult>() {
+            if result.0 != self.generation {
+                return;
+            }
             if self.local || self.history {
                 self.loading = false;
             }
-            match result.0 {
+            match result.1 {
                 Ok(entries) => {
                     self.shelf = if self.history {
                         entries
@@ -721,7 +739,7 @@ impl Page<Kindlia> for LibraryPage {
                 }
                 Err(e) => self.notice = e,
             }
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
         }
     }
 }

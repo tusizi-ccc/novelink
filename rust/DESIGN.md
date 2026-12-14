@@ -1,3 +1,5 @@
+> 上游历史设计文档，仅作溯源。当前 Android 实现见 [项目说明](../README.md) 和 [JNI 接口](../docs/ANDROID-ABI.md)。
+
 # KinNovel (Rust) — 架构设计
 
 > 状态: 已发布 (当前 v1.6.5)。Python 版 0.8.x 在 `legacy` 分支维护, 作为排版对拍基准。

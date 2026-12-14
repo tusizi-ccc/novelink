@@ -1,5 +1,5 @@
 //! Adapted from KinNovel net::spawn_image: local cache -> media download -> local decode.
-use crate::{repository::Repository, Kindlia};
+use crate::{repository::Repository, Novelink};
 use kn_ui::{Cx, Lane};
 use std::path::PathBuf;
 pub const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
@@ -36,7 +36,7 @@ pub fn spawn<
     M: std::any::Any + Send,
     F: FnOnce(Result<CachedImage, String>) -> M + Send + 'static,
 >(
-    cx: &Cx<Kindlia>,
+    cx: &Cx<Novelink>,
     repo: Repository,
     url: String,
     finish: F,
@@ -48,7 +48,7 @@ pub fn spawn_on<
     M: std::any::Any + Send,
     F: FnOnce(Result<CachedImage, String>) -> M + Send + 'static,
 >(
-    spawner: kn_ui::Spawner<Kindlia>,
+    spawner: kn_ui::Spawner<Novelink>,
     repo: Repository,
     url: String,
     finish: F,
@@ -98,7 +98,7 @@ pub fn spawn_on<
     });
 }
 pub fn spawn_fit<M: std::any::Any + Send>(
-    cx: &Cx<Kindlia>,
+    cx: &Cx<Novelink>,
     repo: Repository,
     url: String,
     size: (u32, u32),

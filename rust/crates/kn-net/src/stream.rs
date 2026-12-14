@@ -3,77 +3,15 @@ use std::net::TcpStream;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::verify_tls12_signature;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore, SignatureScheme, StreamOwned};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use crate::error::NetError;
 
-/// Accepts any certificate chain. Used when `strict_tls` is false, mirroring
-/// Python's `ssl.CERT_NONE` / `check_hostname = False` (api.py `_ssl_context`,
-/// transport.py `SignalRClient._ssl_context`). The Kindle's clock/cert store
-/// can be stale, so the app has always allowed opting out of verification.
-#[derive(Debug)]
-struct NoVerify(Arc<rustls::crypto::CryptoProvider>);
-
-impl ServerCertVerifier for NoVerify {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-/// 每种设置只建一次 `ClientConfig`: rustls 的会话缓存 (默认内存里 256 个主机,
-/// TLS 1.3 票据与 TLS 1.2 会话 ID/票据) 挂在它上面, 共用同一个才能复用会话,
-/// 省掉完整握手和证书链验证。调用方都只读 (`ClientConnection::new`), 不改设置。
-pub fn tls_config(strict: bool) -> Arc<ClientConfig> {
-    static STRICT: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    static LOOSE: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    let cell = if strict { &STRICT } else { &LOOSE };
-    cell.get_or_init(|| build_tls_config(strict)).clone()
-}
-
-fn build_tls_config(strict: bool) -> Arc<ClientConfig> {
-    if strict {
+/// All requests share a single verified TLS configuration and session cache.
+pub fn tls_config() -> Arc<ClientConfig> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    CONFIG.get_or_init(|| {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         Arc::new(
@@ -81,18 +19,7 @@ fn build_tls_config(strict: bool) -> Arc<ClientConfig> {
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         )
-    } else {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verifier = Arc::new(NoVerify(provider.clone()));
-        Arc::new(
-            ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .expect("default TLS protocol versions")
-                .dangerous()
-                .with_custom_certificate_verifier(verifier)
-                .with_no_client_auth(),
-        )
-    }
+    }).clone()
 }
 
 /// Either a plain TCP socket (`http://`/`ws://`, used for the fake test
@@ -113,7 +40,14 @@ impl NetStream {
     ) -> Result<Self, NetError> {
         let deadline = Instant::now() + connect_timeout;
         let mut last_err = NetError::network("连接失败");
-        for candidate in crate::dns::resolve(host, port)? {
+        let addresses = crate::dns::resolve(host, port)?;
+        let eligible = secure && port == 443 && matches!(host, "n.novelia.cc" | "n-cdn.novelia.cc");
+        let mut preferred = eligible.then(|| crate::ech::config(host, false, deadline)).flatten();
+        let mut tried_lookup = preferred.is_some();
+        let mut ech = preferred.clone();
+        let mut index = 0;
+        while let Some(&candidate) = addresses.get(index) {
+            index += 1;
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(NetError::Timeout);
@@ -129,16 +63,33 @@ impl NetStream {
                 }
                 let server_name = ServerName::try_from(host.to_string())
                     .map_err(|_| NetError::protocol("无效的服务器主机名"))?;
-                let conn = ClientConnection::new(tls.clone(), server_name)
+                let conn = ClientConnection::new(ech.as_ref().unwrap_or(&tls).clone(), server_name)
                     .map_err(|e| NetError::network(format!("TLS 初始化失败: {e}")))?;
                 let mut owned = StreamOwned::new(conn, tcp);
-                owned.flush()?;
+                owned.conn.complete_io(&mut owned.sock)?;
+                if ech.is_some() {
+                    log::info!("[net] {host} TLS ECH: {:?}", owned.conn.ech_status());
+                }
                 Ok(NetStream::Tls(Box::new(owned)))
             })();
             match connected {
                 Ok(stream) => return Ok(stream),
                 Err(error) => {
                     log::warn!("[net] {host} ({candidate}) TCP/TLS: {error}");
+                    // 只重试握手，尚未发送 HTTP 请求。继续按原域名验证证书。
+                    if eligible && !tried_lookup {
+                        tried_lookup = true;
+                        ech = crate::ech::config(host, true, deadline);
+                        preferred = ech.clone();
+                        if ech.is_some() {
+                            index -= 1;
+                            continue;
+                        }
+                    } else if ech.take().is_some() {
+                        index -= 1;
+                        continue;
+                    }
+                    ech = preferred.clone();
                     crate::dns::failed(host, candidate.ip());
                     last_err = error;
                 }
@@ -207,9 +158,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tls_config_is_shared_per_mode() {
-        assert!(Arc::ptr_eq(&tls_config(true), &tls_config(true)));
-        assert!(Arc::ptr_eq(&tls_config(false), &tls_config(false)));
-        assert!(!Arc::ptr_eq(&tls_config(true), &tls_config(false)));
+    fn tls_config_is_shared() {
+        assert!(Arc::ptr_eq(&tls_config(), &tls_config()));
     }
 }

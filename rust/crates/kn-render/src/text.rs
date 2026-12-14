@@ -78,8 +78,6 @@ pub struct TextStyle<'a> {
 enum FontData {
     Owned(Vec<u8>),
     Static(&'static [u8]),
-    #[cfg(target_os = "linux")]
-    Mapped(crate::mapped_font::MappedFont),
 }
 impl std::ops::Deref for FontData {
     type Target = [u8];
@@ -87,8 +85,6 @@ impl std::ops::Deref for FontData {
         match self {
             Self::Owned(b) => b,
             Self::Static(b) => b,
-            #[cfg(target_os = "linux")]
-            Self::Mapped(b) => b.bytes(),
         }
     }
 }
@@ -123,10 +119,6 @@ impl FontStore {
     /// 从文件加载 TTF/OTF/TTC/WOFF2 (TTC 取第一个字体, WOFF2 按文件头 `wOF2` 判断)。WOFF2 解码后的 TTF 字节可由调用方缓存,
     /// 见 `decode_woff2`。
     pub fn load_file(&mut self, path: &Path) -> Result<FontId, TextError> {
-        #[cfg(target_os = "linux")]
-        if let Ok(mapped) = crate::mapped_font::MappedFont::open(path) {
-            return self.load_data(FontData::Mapped(mapped));
-        }
         let bytes = std::fs::read(path)?;
         self.load_bytes(bytes)
     }

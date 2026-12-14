@@ -2,7 +2,7 @@
 use super::*;
 use kn_platform::InputEvent;
 use kn_render::{Bitmap, Rect};
-use kn_ui::{Cx, Page, PageId, RefreshHint, Transition};
+use kn_ui::{Cx, Page, PageId, Transition};
 use std::{
     any::Any,
     path::{Path, PathBuf},
@@ -65,7 +65,7 @@ fn human(n: u64) -> String {
     format!("{:.1} MB", n as f64 / 1024. / 1024.)
 }
 impl StoragePage {
-    fn update(&mut self, cx: &mut Cx<Kindlia>, clear: Option<Option<usize>>) {
+    fn update(&mut self, cx: &mut Cx<Novelink>, clear: Option<Option<usize>>) {
         self.busy = true;
         let root = cx.app.repo.store.root.clone();
         cx.spawn_local(move || {
@@ -110,11 +110,11 @@ impl StoragePage {
         });
     }
 }
-impl Page<Kindlia> for StoragePage {
+impl Page<Novelink> for StoragePage {
     fn id(&self) -> PageId {
         PageId(53)
     }
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, _: bool) {
+    fn enter(&mut self, cx: &mut Cx<Novelink>, _: bool) {
         self.update(cx, None);
     }
     fn wants_backdrop(&self) -> kn_ui::Backdrop {
@@ -123,7 +123,7 @@ impl Page<Kindlia> for StoragePage {
     fn set_backdrop(&mut self, bg: Option<Bitmap>) {
         if let Some(p) = self.confirm.as_mut().map(|(_,p)| p) { p.set_backdrop(bg); }
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, f: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, f: &mut Bitmap) {
         if let Some((_, c)) = &mut self.confirm {
             c.render(cx, f);
             return;
@@ -258,7 +258,7 @@ impl Page<Kindlia> for StoragePage {
             true,
         );
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, e: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, e: &InputEvent) -> Transition<Novelink> {
         // 按下反馈由运行时负责；等完整手势再修改页面，避免按下/抬起各整页刷新一次。
         if matches!(e, InputEvent::Gesture(g) if g.kind == kn_platform::GestureKind::Down) {
             return Transition::None;
@@ -273,7 +273,7 @@ impl Page<Kindlia> for StoragePage {
                 choice::Event::Selected(_) | choice::Event::Cancel => self.confirm = None,
                 _ => {}
             }
-            cx.request_redraw(RefreshHint::Clean);
+            cx.request_redraw();
             return Transition::None;
         }
         match hit(cx, e) {
@@ -294,10 +294,10 @@ impl Page<Kindlia> for StoragePage {
             }
             _ => {}
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
         Transition::None
     }
-    fn on_message(&mut self, cx: &mut Cx<Kindlia>, msg: Box<dyn Any + Send>) {
+    fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
         if let Ok(r) = msg.downcast::<ResultMessage>() {
             self.busy = false;
             match r.0 {
@@ -307,7 +307,7 @@ impl Page<Kindlia> for StoragePage {
                 }
                 Err(e) => self.notice = e,
             }
-            cx.request_ui_redraw(RefreshHint::Clean);
+            cx.request_redraw();
         }
     }
 }

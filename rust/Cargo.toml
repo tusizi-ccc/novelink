@@ -1,20 +1,18 @@
 [workspace]
 resolver = "2"
-members = ["crates/kn-render", "crates/kn-platform", "crates/kn-ui", "crates/kn-app", "crates/kn-text", "crates/kn-net", "crates/kn-ime"]
-exclude = ["spike-hello", "spike-fbink", "spike-font", "spike-net"]
+members = ["crates/kn-render", "crates/kn-platform", "crates/kn-ui", "crates/kn-app", "crates/kn-text", "crates/kn-net", "crates/kn-android"]
 
 [workspace.package]
-version = "1.3.1"
+version = "0.0.1-beta"
 edition = "2021"
 license = "GPL-3.0-or-later"
-# Upstream: https://github.com/mmnnwjw/KinNovel
+# Upstream: https://github.com/mmnnwjw/Kindlia (Kindlia, GPL-3.0-or-later)
 
 [workspace.dependencies]
 kn-render = { path = "crates/kn-render" }
 kn-platform = { path = "crates/kn-platform" }
 kn-ui = { path = "crates/kn-ui" }
 kn-text = { path = "crates/kn-text" }
-kn-ime = { path = "crates/kn-ime" }
 libc = "0.2"
 log = "0.4"
 skrifa = "0.31"
@@ -30,8 +28,8 @@ sha2 = "0.10"
 opt-level = 3
 lto = true
 codegen-units = 1
-# 不在链接时剥离 (zig 的链接器会连符号表一起剥掉): build.sh 之后用 llvm-objcopy --strip-debug,
-# 只去掉调试信息、保留符号表, 崩溃日志里的调用栈才有函数名 (+1 MB, zip 里 +0.4 MB)
+# 不在链接时剥离符号表: build 之后只去掉调试信息、保留符号表,
+# 崩溃日志里的调用栈才有函数名 (+1 MB)。
 strip = false
 panic = "abort"
 

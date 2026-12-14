@@ -1,28 +1,20 @@
 use super::*;
 
-fn has_local_volume(repo: &Repository, novel: &str, volume: &str, human: bool) -> bool {
-    let dir = repo.store.cache_path("epub-source", &"probe");
-    let Some(parent) = dir.parent() else {
-        return false;
+fn volume_identity<'a>(
+    config: &'a Config, novel: &'a str, volume: &'a str, human: bool,
+) -> (&'a str, &'a str, bool, &'a str, bool, bool) {
+    (novel, volume, human, &config.translation, config.show_original, config.show_translation)
+}
+
+// The badge and the download must use the same key, including translation preferences.
+pub(crate) fn has_local_volume(
+    store: &crate::store::Store, config: &Config, novel: &str, volume: &str, human: bool,
+) -> bool {
+    let key = NovelKey {
+        provider_id: "epub".into(),
+        novel_id: crate::model::digest(&volume_identity(config, novel, volume, human)),
     };
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let Ok(bytes) = std::fs::read(entry.path()) else {
-            continue;
-        };
-        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
-        };
-        if v["novel"].as_str() == Some(novel)
-            && v["volume"].as_str() == Some(volume)
-            && v["human"].as_bool() == Some(human)
-        {
-            return true;
-        }
-    }
-    false
+    crate::epub::file(store, &key).is_file() && store.cache_path("epub-index", &key).is_file()
 }
 
 pub enum DownloadStage {
@@ -48,14 +40,7 @@ pub fn open_volume_with_progress(
     human: bool,
     mut on_progress: impl FnMut(DownloadStage),
 ) -> Result<NovelKey, String> {
-    let identity = (
-        novel,
-        volume,
-        human,
-        &config.translation,
-        config.show_original,
-        config.show_translation,
-    );
+    let identity = volume_identity(config, novel, volume, human);
     let key = NovelKey {
         provider_id: "epub".into(),
         novel_id: crate::model::digest(&identity),
@@ -135,6 +120,7 @@ pub fn open_volume_with_progress(
 }
 pub(super) fn fetch(
     repo: &Repository,
+    config: &Config,
     mode: &Mode,
     page: usize,
     size: usize,
@@ -231,7 +217,7 @@ pub(super) fn fetch(
             });
             for vol in v["volumeZh"].as_array().into_iter().flatten() {
                 if let Some(name) = vol.as_str() {
-                    let cached = has_local_volume(repo, id, name, true);
+                    let cached = has_local_volume(&repo.store, config, id, name, true);
                     items.push(Item {
                         badge: String::new(),
                         title: name.into(),
@@ -247,7 +233,7 @@ pub(super) fn fetch(
             }
             for vol in v["volumeJp"].as_array().into_iter().flatten() {
                 let name = string(vol, "volumeId");
-                let cached = has_local_volume(repo, id, &name, false);
+                let cached = has_local_volume(&repo.store, config, id, &name, false);
                 items.push(Item {
                     badge: String::new(),
                     title: name.clone(),

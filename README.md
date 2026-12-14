@@ -1,104 +1,177 @@
-<div align="center">
+# Novelink
 
-# Kindlia
+Novelia（轻小说机翻机器人）的第三方 Android 客户端。
 
-Novelia（轻小说机翻机器人）的纯 Rust Kindle 墨水屏原生阅读客户端，底层复用自 [KinNovel](https://github.com/mmnnwjw/KinNovel)。
+Novelink 是 [Kindlia](https://github.com/mmnnwjw/Kindlia) 的 fork：Rust 核心的渲染、
+排版、EPUB 解析、网络与业务逻辑沿用上游，Android 原生外壳在上游移植版基础上改名。
+本项目在此之上调整了版本线、把更新检查接到本仓库的 GitHub Releases，并继续开发。
 
-[![Version](https://img.shields.io/badge/version-1.3.1-blue.svg)](https://github.com/mmnnwjw/Kindlia/releases)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-green.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Kindle%20%2B%20KUAL-informational)]()
-[![Rust](https://img.shields.io/badge/rust-2021%20edition-lightgrey.svg)]()
+- 当前版本：**beta0.0.1**
+- 仓库：<https://github.com/tusizi-ccc/novelink>
+- 上游：<https://github.com/mmnnwjw/Kindlia>（作者 **mmnnwjw**）
+- 许可：**GPL-3.0-or-later**（与上游一致）
+- 致谢：详见 [`CREDITS.md`](CREDITS.md)
 
-<p align="center">
-  <img src="https://chn.picui.cn/20212/2026/12/06/6b144ca3c527e.png" width="23%" alt="书架：继续阅读与云端收藏夹">
-  <img src="https://chn.picui.cn/20212/2026/12/06/6b144ca438066.png" width="23%" alt="阅读器：译文排版与首行缩进">
-  <img src="https://chn.picui.cn/20212/2026/12/06/6b144ca3a141a.png" width="23%" alt="阅读菜单：目录、进度与阅读调节">
-  <img src="https://free.picui.cn/free/20212/2026/10/30/6ae44ac7e01d4.png" width="23%" alt="阅读统计：阅读时长、页数与书籍排行">
-</p>
+> Novelink / Kindlia 都是 Novelia 的**第三方**客户端，与官方无隶属关系。
 
-[快速安装](#快速安装) • [核心能力](#核心能力) • [反代与更新](#反代网关与应用内更新) • [配置与字体](#配置与字体) • [自行构建](#自行构建) • [文档与许可](#文档与许可)
+## 特性
 
-</div>
+- **书架**：Web 收藏与文库收藏分栏，收藏夹管理、排序、分页，本地 EPUB 一并列出。
+- **阅读**：立即模式渲染 + 像素差分重画；点按/滑动翻页、系统返回键接管页面栈、
+  Page Up / Page Down 翻页；菜单内快捷切换译源与双语显示；进度条跳页。
+- **版面**：正文字号、字体粗细、行高、段间距、页边距、首行缩进；阅读字体可选系统字体或导入字体，支持 WOFF2。
+- **翻译**：原文/译文独立开关，日语字号与灰度单独调节；按偏好优选有道 / GPT / Sakura / 百度。
+- **发现与搜索**：多来源筛选、榜单、搜索历史词条。
+- **文库与 EPUB**：卷册下载状态、断点续传、章内跳转、插图查看与「原图」下载。
+- **本地数据**：阅读进度、书签、阅读统计、存储空间统计与清理；崩溃日志留在本地。
+- **更新检查**：向本仓库的 GitHub Releases 查询新版本，只提示不自动安装。
 
----
+## 下载
 
-## 快速安装
+安装包从 Releases 取：
 
-前置要求：已越狱的 Kindle 设备，并已安装 **[KUAL](https://www.mobileread.com/forums/showthread.php?t=203326)**。
+<https://github.com/tusizi-ccc/novelink/releases>
 
-1. 从 [Releases 页面](https://github.com/mmnnwjw/Kindlia/releases) 下载最新压缩包（如 `kindlia-1.3.1.zip`）。
-2. 连接 Kindle 至电脑，解压并将 `kindlia` 目录完整拷贝到 **`/mnt/us/extensions/`**：
-   ```text
-   /mnt/us/extensions/kindlia/
-   ├── bin/
-   │   ├── kindlia
-   │   └── kindlia.sh
-   ├── config.xml
-   ├── menu.json
-   └── config.example.toml
-   ```
-3. 安全弹出设备并在 Kindle 上打开 **KUAL → Kindlia** 启动。
+产物是双架构（`arm64-v8a` + `x86_64`）的 debug 签名 APK。沿用同一签名覆盖安装即可，
+升级不会清掉阅读偏好、登录会话与书架；旧的设备级设置与应用 PIN 会被清理。
 
-> 升级时退出 Kindlia 直接覆盖解压即可，用户配置、登录会话、字体、本地书架与阅读进度会自动保留。Kindlia 与 KinNovel 运行目录相互独立，启动脚本内置互斥锁，可在同一台设备上共存安装。
+## 系统要求
 
----
+| 项目 | 值 |
+| --- | --- |
+| 最低版本 | Android 7.0（API 24） |
+| 目标版本 | API 35 |
+| ABI | `arm64-v8a`、`x86_64` |
+| 权限 | 仅 `INTERNET` |
+| 存储 | 全部数据落在应用私有目录，不申请存储权限 |
 
-## 核心能力
+## 构建
 
-| 栏目 | 主要功能 |
-| :--- | :--- |
-| **书架** | 默认直达「全部收藏」书籍列表，工具栏快速切夹/排序/建夹，一键导出云端收藏（TXT/JSON），继续阅读卡片 |
-| **历史** | 直接展示云端阅读历史、章节更新提示与同步进度、暂停/恢复记录与清理 |
-| **发现** | Web/文库/排行统一双层控件栏、持久搜索栏与历史词条、多条件筛选与排行浏览 |
-| **我的** | 账号与网关状态卡片、已缓存 EPUB 本地阅读与长按删除、统计清理、分组设置与更新 |
+需要 **JDK 21**、**Android SDK**（platform 35、build-tools 35.0.0）、
+**NDK 27.2.12479018**、**CMake 3.22.1** 与 Rust（含 `aarch64-linux-android`、
+`x86_64-linux-android` target）。
 
-- **墨水屏原生栈**：纯 Rust 直接操作 `/dev/fb0` 与硬件刷新控制器，针对 REAGL 黑白屏适配低残影刷新与轻量按压反馈，支持原生翻页动画、可调动画阶数、定时全刷清残影、左上角长按截图、右下角长按全刷、原生标题栏自动隐藏/恢复、前光调节、休眠书封与锁屏 PIN。
-- **Novelia 生态接入**：支持登录与令牌刷新（不保存明文密码）、云端收藏/历史同步、Web 与文库阅读以及书籍评论区（浏览、发帖、回复与编辑删除）。
-- **多译源与排版**：支持在设置与阅读菜单中快捷切换 Sakura / GPT / 有道 / 百度与纯译文、纯原文、中日对照；可调字号、字重微调（`-4..+4`）、行高、段距、首行缩进、页边距与横竖屏方向。
-- **EPUB 与离线阅读**：支持 EPUB2 NCX / EPUB3 nav 目录、无目录标题前置彩页/整页插图自动归并及空白衬页剔除、主流 CSS 选择器、跨文件注释与栅格/SVG 封面；支持文库 EPUB 下载进度提示、相邻章节预加载、离线缓存阅读与本机统计；阅读器可按需配置「载入含插图页时全刷」（默认关闭）。
-- **功能边界**：专注读者端浏览与阅读；小说投稿、术语表维护及独立论坛板块请通过 Novelia 网页端操作。
-
----
-
-## 反代网关与应用内更新
-
-- **可选 Cloudflare Worker 反代**：客户端默认直连源站。若直接访问源站或外部图床受阻，可零成本部署仓库附带的 Cloudflare Worker 网关（支持 JSON 压缩回源、图片边缘缓存与文库断点续传），详见 **[docs/GATEWAY.md](docs/GATEWAY.md)**，部署后在「我的 → 设置 → 网络」填入地址与密钥即可启用。
-- **应用内更新**：在「我的 → 检查更新」并行检查 GitHub Releases 与 R2 镜像，所有更新包均经 SHA256 与独立 Ed25519 签名校验后原地替换，完整保留个人数据，详见 **[docs/UPDATES.md](docs/UPDATES.md)**。
-
----
-
-## 配置与字体
-
-所有配置、缓存、字体与阅读数据均保存在 `/mnt/us/extensions/kindlia/`。
-
-- **自定义字体**：将 `.ttf` / `.otf` / `.ttc` 文件放入 `/mnt/us/extensions/kindlia/fonts/`，在「我的 → 设置 → 阅读 → 字体」扫描选取。
-- **配置说明**：常用项均可直接在应用内修改；`config.toml` 的完整字段与默认值见 **[config.example.toml](config.example.toml)**。如需手动启用反代网关，可在 `config.toml` 中添加：
-  ```toml
-  gateway_enabled = true
-  gateway_url = "https://reader.example.com"
-  gateway_key = "your-worker-gateway-token"
-  ```
-
----
-
-## 自行构建
-
-工程独立，不依赖 KinNovel 本地源码目录。环境需安装 Rust (edition 2021)、Python 3、`cargo-zigbuild` 与 Python `ziglang`（目标 `armv7-unknown-linux-musleabihf`）。
+一键构建（Rust 原生库 + Gradle 打包）：
 
 ```powershell
-cd rust
-.\build.ps1 check       # 代码与类型检查
-.\build.ps1 host-test   # 宿主机单元测试
-.\build.ps1 kindle      # 交叉编译 Kindle ARMv7 musl 目标
-cd ..
-python tools/package_release.py   # 生成 dist/kindlia-1.3.1.zip
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-android.ps1
+
+# 只编某个 ABI / 打 release 变体：
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-android.ps1 -Abi arm64-v8a -Release
+
+# 跳过 cargo，直接用已有的 .so 打包：
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-android.ps1 -SkipRust
 ```
 
-*(Linux / macOS / Git Bash 下对应使用 `rust/build.sh`)*
+脚本会自己设置 `JAVA_HOME`、`CC_<target>` / `AR_<target>` / `CARGO_TARGET_<TARGET>_LINKER`，
+并把 `TMP`/`TEMP` 指到工程内的 `build-tmp`（否则 AWS-LC 的 C 编译会 `Permission denied`）。
+在 `ExecutionPolicy` 为 `Restricted` 的机器上，直接 `.\scripts\build-android.ps1` 会被拒绝，
+需要像上面那样用 `-ExecutionPolicy Bypass -File` 调用。
 
----
+只想验证 Kotlin / Gradle 侧：
 
-## 文档与许可
+```bat
+cd android
+gradlew.bat :app:assembleDebug
+```
 
-- 文档：[反代搭建教程](docs/GATEWAY.md) · [应用内更新与 R2](docs/UPDATES.md) · [协议核对](docs/PROTOCOL.md) · [开发说明](docs/DEVELOPMENT.md) · [上游复用清单](docs/UPSTREAM-FILES.json) · [第三方声明](THIRD-PARTY-NOTICES.md)
-- 协议：基于 **[GNU General Public License v3.0](LICENSE)** (GPL-3.0-or-later) 开源。
+`syncRustLibs` 在缺 `.so` 时**只警告、不让构建失败**，所以没有原生库的机器也能先单独验证外壳。
+
+### 关于 `rust/third_party`
+
+上游把 libwebp 与 FBInk 作为 git 子模块放在 `rust/third_party/`。Android 构建**不需要**它们：
+`kn-render/build.rs` 只在 `target_os = "linux"`（Kindle 主机预览）时才编译 libwebp 解码器，
+Android 目标走纯 Rust 的 `image-webp`；FBInk 只服务于 Kindle 的墨水屏通路。
+因此本仓库的 `rust/third_party/` 是空的，`cargo build --target *-linux-android` 不受影响。
+
+## 产物
+
+| 项目 | 值 |
+| --- | --- |
+| Debug APK | `android/app/build/outputs/apk/debug/app-debug.apk` |
+| Release APK | `android/app/build/outputs/apk/release/app-release.apk`（默认 debug 签名） |
+| 包名 / 入口 | `cc.novelia.novelink` / `MainActivity` |
+| 原生库 | `libnovelink_core.so`（Rust，两个 ABI 都在 `lib/<abi>/` 内） |
+| 依赖 | **零第三方 Android 依赖**（无 AndroidX / AppCompat / Compose / Material） |
+
+## 架构
+
+```
+MainActivity (android.app.Activity, 无 AndroidX)
+  ├─ NovelinkView       自绘 View：持有一块 ARGB_8888 Bitmap，onDraw 直接贴到屏幕
+  └─ 隐藏 EditText      承接系统输入法（1dp、alpha 0.01、非 GONE）
+
+        │ JNI（12 个 native 方法，见 docs/ANDROID-ABI.md）
+        ▼
+kn-android（cdylib = libnovelink_core.so）
+  └─ kn_ui::run  ← 跑在 Rust 自己的 "novelink-ui" 线程上，绝不占 Android 主线程
+        ├─ kn-app        页面 / EPUB / 网络 / 进度 / 更新检查
+        ├─ kn-ui         页面栈、立即模式渲染、像素差分、按下反馈
+        ├─ kn-render     L8 位图、字体栅格化、图片解码
+        └─ kn-platform   平台层（Android 实现）
+              ├─ android::display   灰度 → ARGB8888 写进 Bitmap（AndroidBitmap_lockPixels）
+              ├─ input              MotionEvent/KeyEvent → 手势识别（纯逻辑）
+              ├─ android::power     Activity.onPause/onResume + 窗口尺寸
+              ├─ android::bridge    JNI 回调（缓存 class/methodID）
+              ├─ android::logcat    日志走 logcat
+              └─ android::runtime   事件总线（Condvar，无 fd）
+```
+
+事件流：
+
+```
+Kotlin 任意线程 ──nativeTouch/Key/TextChanged──▶ kn-platform 事件总线
+                                                      │ Condvar
+Rust UI 线程 ◀──wait_for_events──┘
+   ├─ Touch  → InputReader（View 内容区坐标）→ Gesture → 页面
+   └─ Editor → 页面里的 TextEditor（系统输入法文本/光标/回车）
+Rust UI 线程 ──present──▶ 写 Bitmap ──▶ NovelinkBridge.requestRender() ──▶ View.invalidate()
+```
+
+## 更新检查
+
+「我的 → 检查更新」或「关于 → 检查更新」会查询
+
+```
+https://api.github.com/repos/tusizi-ccc/novelink/releases
+```
+
+只读公开数据（不带账号、Cookie、书名或阅读路径），**只提示、不自动下载、不自动安装**。
+启动时会自动查一次，可在「设置 → 内容 → 自动检查更新」关掉；同一个版本只提示一次。
+
+版本比较是保守的：远端版本必须严格高于本地才会提示。预发布写法（`beta0.0.1`）会先规范化成
+`0.0.1` + `beta` 再比较，因此 `beta0.0.1` 与 `0.0.1` 视为同一版本线的预发布/正式版关系。
+
+## 真机测试
+
+已在 Poke3（Android 10，1072 × 1448）覆盖安装并复测书架分页、历史、文库选卷与下载、
+目录、翻页、前后台切换与重启续读，并沿用设备登录会话。
+
+在 Poke3 上运行 ARM64 Rust 单元测试：业务、网络、平台、界面、渲染、文字排版共 153 项通过
+（仅 Windows 启用的测试不在此列）。未实测 x86_64 设备。
+
+## 目录
+
+```
+novelink/
+├── android/               Gradle 工程（AGP 8.7.3 / Gradle 8.9 / JDK 21）
+│   └── app/src/main/
+│       ├── java/cc/novelia/novelink/  MainActivity / NovelinkView / NovelinkNative / NovelinkBridge
+│       └── AndroidManifest.xml
+├── rust/                  Rust workspace
+│   └── crates/{kn-app,kn-ui,kn-platform,kn-render,kn-text,kn-net,kn-android}
+├── scripts/build-android.ps1
+├── docs/ANDROID-ABI.md    Kotlin ↔ Rust 契约
+├── CREDITS.md             致谢与第三方组件
+└── LICENSE                GPL-3.0
+```
+
+## 许可与致谢
+
+本项目以 **GPL-3.0-or-later** 发布，与上游 Kindlia 一致。完整文本见 [`LICENSE`](LICENSE)。
+
+特别感谢 **mmnnwjw** 以 GPL-3.0-or-later 发布
+[Kindlia](https://github.com/mmnnwjw/Kindlia)——正是这个许可让本项目可以 fork、改名并继续分发。
+第三方组件与素材的清单见 [`CREDITS.md`](CREDITS.md)。
+
+按照 GPL-3.0-or-later 的要求，分发本项目的修改版本时请同样提供完整源代码。

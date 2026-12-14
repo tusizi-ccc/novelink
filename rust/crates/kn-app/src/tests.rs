@@ -3,7 +3,7 @@ use std::io::Write;
 fn temporary() -> std::path::PathBuf {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let p = std::env::temp_dir().join(format!(
-        "kindlia-v2-{}-{}",
+        "novelink-v2-{}-{}",
         std::process::id(),
         N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
@@ -277,7 +277,7 @@ fn epub_links_resolve_against_document_paths_even_in_tolerant_html() {
 fn unified_directory_migration_preserves_active_settings_and_conflicts() {
     let temp = temporary();
     let old = temp.join("old");
-    let app = temp.join("kindlia");
+    let app = temp.join("novelink");
     std::fs::create_dir_all(old.join("data/account")).unwrap();
     std::fs::create_dir_all(old.join("fonts")).unwrap();
     std::fs::create_dir_all(app.join("fonts")).unwrap();
@@ -370,21 +370,14 @@ fn history_outbox_is_per_account_and_keeps_latest_chapter() {
 }
 
 #[test]
-fn fallback_cover_and_lock_pin() {
+fn fallback_cover() {
     let image = covers::fallback((100, 150)).unwrap();
     assert!(image.width() > 0 && image.width() <= 100 && image.height() <= 150);
-    let pin = pages::lock::hash_pin("012345");
-    let config = store::Config {
-        lock_pin: pin,
-        ..Default::default()
-    };
-    assert!(pages::lock::pin_matches(&config, "012345"));
-    assert!(!pages::lock::pin_matches(&config, "123456"));
 }
 
 #[test]
 fn queued_history_request_keeps_its_submitting_account() {
-    let api=api::ApiClient::new("https://example.com",10,true).unwrap();
+    let api=api::ApiClient::new("https://example.com",10).unwrap();
     {let mut s=api.session.lock().unwrap();s.username="alice".into();s.token="synthetic-alice".into();}
     let snapshot=api.account_snapshot();
     {let mut s=api.session.lock().unwrap();s.username="bob".into();s.token="synthetic-bob".into();}
@@ -463,7 +456,7 @@ fn reader_loads_custom_font_through_local_worker() {
     let mut fonts=kn_render::FontStore::new();
     let ui=fonts.load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf")).unwrap();
     let config=store::Config{api_base_url:"https://example.com".into(),offline:true,operation_tips:false,welcome_skipped:true,reader_font:"reader.ttf".into(),..Default::default()};
-    let app=Kindlia::new(root.clone(),config,vec![ui],600,800,167,kn_platform::Frontlight::detect(None)).unwrap();
+    let app=Novelink::new(root.clone(),config,vec![ui],600,800,167).unwrap();
     let mut ui=kn_ui::Headless::new(app,fonts,600,800).unwrap();
     ui.push(Box::new(pages::reader::ReaderPage::new(key,"0".into())));
     ui.settle(std::time::Duration::from_secs(3));
@@ -508,16 +501,16 @@ fn epub_navigation_preserves_fragments_and_old_spine_ids() {
 }
 
 #[cfg(windows)]
-fn modal_test_ui() -> (std::path::PathBuf,kn_ui::Headless<Kindlia>) {
+fn modal_test_ui() -> (std::path::PathBuf,kn_ui::Headless<Novelink>) {
     let root=temporary();let mut fonts=kn_render::FontStore::new();
     let font=fonts.load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf")).unwrap();
     let config=store::Config{api_base_url:"https://example.com".into(),offline:true,operation_tips:false,welcome_skipped:true,..Default::default()};
-    let app=Kindlia::new(root.clone(),config,vec![font],600,800,167,kn_platform::Frontlight::detect(None)).unwrap();
+    let app=Novelink::new(root.clone(),config,vec![font],600,800,167).unwrap();
     let mut ui=kn_ui::Headless::new(app,fonts,600,800).unwrap();ui.settle(std::time::Duration::from_secs(1));
     (root,ui)
 }
 #[cfg(windows)]
-fn tap_ui(ui:&mut kn_ui::Headless<Kindlia>,x:i32,y:i32) {
+fn tap_ui(ui:&mut kn_ui::Headless<Novelink>,x:i32,y:i32) {
     ui.input(&kn_platform::InputEvent::Gesture(kn_platform::Gesture{kind:kn_platform::GestureKind::Tap,start:(x,y),end:(x,y),duration_ms:60}));
 }
 #[test]
@@ -554,7 +547,7 @@ fn navigation_does_not_wait_for_history_response() {
         let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
     });
     let (root,mut ui)=modal_test_ui();
-    ui.app().repo.api=api::ApiClient::new(&base,5,false).unwrap();
+    ui.app().repo.api=api::ApiClient::new(&base,5).unwrap();
     {let mut s=ui.app().repo.api.session.lock().unwrap();s.username="test".into();s.token="synthetic-test".into();}
     ui.app().repo.offline = false;
     ui.push(Box::new(pages::cloud::CloudPage::root(
@@ -608,7 +601,7 @@ fn non_root_history_back_does_not_wait_for_response() {
     });
     let (root, mut ui) = modal_test_ui();
     let base = format!("http://{addr}");
-    ui.app().repo.api = api::ApiClient::new(&base, 5, false).unwrap();
+    ui.app().repo.api = api::ApiClient::new(&base, 5).unwrap();
     {
         let mut s = ui.app().repo.api.session.lock().unwrap();
         s.username = "tester".into();
@@ -644,7 +637,7 @@ fn non_root_history_back_does_not_wait_for_response() {
 #[cfg(windows)]
 fn press_feedback_does_not_request_full_page_render() {
     let (root,mut ui)=modal_test_ui();
-    let pages:Vec<Box<dyn kn_ui::Page<Kindlia>>>=vec![
+    let pages:Vec<Box<dyn kn_ui::Page<Novelink>>>=vec![
         Box::new(pages::me::MePage::default()),
         Box::new(pages::settings::SettingsPage::new(ui.app())),
         Box::new(pages::library::LibraryPage::discover()),
@@ -653,7 +646,7 @@ fn press_feedback_does_not_request_full_page_render() {
     for page in pages {
         let id=page.id();ui.push(page);ui.settle(std::time::Duration::from_millis(50));let _=ui.frame();
         ui.input(&kn_platform::InputEvent::Gesture(kn_platform::Gesture{kind:kn_platform::GestureKind::Down,start:(250,400),end:(250,400),duration_ms:0}));
-        assert!(ui.frame().1.is_none(),"{id:?} rendered the full page on press, before the actual tap");
+        assert!(!ui.frame().1,"{id:?} rendered the full page on press, before the actual tap");
     }
     drop(ui);std::fs::remove_dir_all(root).unwrap();
 }
@@ -662,13 +655,13 @@ fn press_feedback_does_not_request_full_page_render() {
 fn cached_web_reader_bypasses_busy_network_workers() {
     use std::sync::{Arc,Mutex,Condvar};
     struct BlockNet(Arc<(Mutex<bool>,Condvar)>,std::sync::mpsc::Sender<()>);
-    impl kn_ui::Page<Kindlia> for BlockNet {
+    impl kn_ui::Page<Novelink> for BlockNet {
         fn id(&self)->kn_ui::PageId {kn_ui::PageId(998)}
-        fn enter(&mut self,cx:&mut kn_ui::Cx<Kindlia>,_:bool) {
+        fn enter(&mut self,cx:&mut kn_ui::Cx<Novelink>,_:bool) {
             for _ in 0..3 {let gate=self.0.clone();let tx=self.1.clone();cx.spawn(move||{tx.send(()).unwrap();let (lock,cv)=&*gate;let ready=lock.lock().unwrap();let _guard=cv.wait_while(ready,|done| !*done).unwrap();});}
         }
-        fn render(&mut self,_:&mut kn_ui::Cx<Kindlia>,_:&mut kn_render::Bitmap) {}
-        fn on_input(&mut self,_:&mut kn_ui::Cx<Kindlia>,_:&kn_platform::InputEvent)->kn_ui::Transition<Kindlia> {kn_ui::Transition::None}
+        fn render(&mut self,_:&mut kn_ui::Cx<Novelink>,_:&mut kn_render::Bitmap) {}
+        fn on_input(&mut self,_:&mut kn_ui::Cx<Novelink>,_:&kn_platform::InputEvent)->kn_ui::Transition<Novelink> {kn_ui::Transition::None}
     }
     let (root,mut ui)=modal_test_ui();std::fs::create_dir_all(root.join("fonts")).unwrap();std::fs::copy("C:/Windows/Fonts/arial.ttf",root.join("fonts/reader.ttf")).unwrap();ui.app().config.reader_font="reader.ttf".into();
     let key=model::NovelKey{provider_id:"syosetu".into(),novel_id:"perf-fixture".into()};
@@ -687,7 +680,7 @@ fn cached_web_reader_bypasses_busy_network_workers() {
 fn account_status_does_not_wait_for_login_network() {
     use std::{io::{Read, Write}, sync::mpsc, time::Duration};
     let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut api=api::ApiClient::new("https://example.com",3,false).unwrap();
+    let mut api=api::ApiClient::new("https://example.com",3).unwrap();
     api.auth_base=format!("http://{}",listener.local_addr().unwrap());
     let (arrived_tx,arrived_rx)=mpsc::channel();
     let (release_tx,release_rx)=mpsc::channel();
@@ -731,7 +724,7 @@ fn tips_modal_lifecycle_later_got_it_and_settings_reset() {
     let mut fonts=kn_render::FontStore::new();
     let font=fonts.load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf")).unwrap();
     let config=store::Config{api_base_url:"https://example.com".into(),offline:true,operation_tips:true,welcome_skipped:true,..Default::default()};
-    let app=Kindlia::new(root.clone(),config.clone(),vec![font],1236,1648,300,kn_platform::Frontlight::detect(None)).unwrap();
+    let app=Novelink::new(root.clone(),config.clone(),vec![font],1236,1648,300).unwrap();
     let mut ui=kn_ui::Headless::new(app,fonts,1236,1648).unwrap();
     ui.push(Box::new(pages::library::LibraryPage::shelf()));
     ui.settle(std::time::Duration::from_millis(200));
@@ -749,7 +742,7 @@ fn tips_modal_lifecycle_later_got_it_and_settings_reset() {
     let reloaded=store::Config::load(&root).unwrap();
     let mut fonts2=kn_render::FontStore::new();
     let font2=fonts2.load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf")).unwrap();
-    let app=Kindlia::new(root.clone(),reloaded,vec![font2],1236,1648,300,kn_platform::Frontlight::detect(None)).unwrap();
+    let app=Novelink::new(root.clone(),reloaded,vec![font2],1236,1648,300).unwrap();
     let mut ui=kn_ui::Headless::new(app,fonts2,1236,1648).unwrap();
     ui.push(Box::new(pages::library::LibraryPage::shelf()));
     ui.settle(std::time::Duration::from_millis(200));
@@ -892,7 +885,7 @@ fn web_discover_and_book_detail_render_default_cover() {
     };
 
     let (root, mut ui) = modal_test_ui();
-    ui.app().repo.api = api::ApiClient::new(&base, 5, false).unwrap();
+    ui.app().repo.api = api::ApiClient::new(&base, 5).unwrap();
     ui.app().repo.offline = false;
 
     ui.push(Box::new(pages::library::LibraryPage::discover()));
@@ -1004,7 +997,7 @@ fn gateway_image_failures_isolate_circuit_breaker_by_origin() {
         }
     });
 
-    let mut client = api::ApiClient::new("https://n.novelia.cc", 5, false).unwrap();
+    let mut client = api::ApiClient::new("https://n.novelia.cc", 5).unwrap();
     client
         .configure_gateway(true, &gateway_url, "fixture-key-123456")
         .unwrap();
@@ -1075,7 +1068,7 @@ fn discover_shows_cache_then_refreshes_from_network() {
     });
 
     let (root, mut ui) = modal_test_ui();
-    ui.app().repo.api = api::ApiClient::new(&base, 5, false).unwrap();
+    ui.app().repo.api = api::ApiClient::new(&base, 5).unwrap();
     ui.app().repo.offline = false;
 
     // 首次进入发现页：写入列表缓存。
@@ -1084,7 +1077,7 @@ fn discover_shows_cache_then_refreshes_from_network() {
     let _ = ui.frame();
 
     // 模拟重启或超过 2 秒请求合并窗口后再次进入发现页：应先显示磁盘缓存，并在后台主动请求刷新。
-    ui.app().repo.api = api::ApiClient::new(&base, 5, false).unwrap();
+    ui.app().repo.api = api::ApiClient::new(&base, 5).unwrap();
     ui.push(Box::new(pages::library::LibraryPage::discover()));
     arrived2_rx
         .recv_timeout(Duration::from_secs(3))
@@ -1167,7 +1160,7 @@ fn book_detail_refreshes_cached_web_novel_from_network() {
     });
 
     let (root, mut ui) = modal_test_ui();
-    ui.app().repo.api = api::ApiClient::new(&base, 5, false).unwrap();
+    ui.app().repo.api = api::ApiClient::new(&base, 5).unwrap();
     ui.app().repo.offline = false;
 
     let key = model::NovelKey {
@@ -1223,20 +1216,6 @@ fn book_detail_refreshes_cached_web_novel_from_network() {
 }
 
 #[test]
-fn update_notes_keeps_gateway_upgrade_notice() {
-    let body = r#"## 变更（自建反代必看）
-
-- 【自建反代必看】配套 Cloudflare Worker 反代网关已更新至 v3，请务必重新复制仓库最新 workers/kindlia-gateway/src/index.js 覆盖部署，并访问 /health 确认显示 "version":3（旧 v2 脚本存在 502 异常，切勿继续使用）。
-- 配套网关 v3 无需改动 GATEWAY_TOKEN 与 IMAGE_HOSTS，且与新旧版 Kindlia 客户端双向完全兼容，可独立升级。
-"#;
-    let lines = update_notes::plain_notes(body);
-    assert_eq!(lines[0], ("变更（自建反代必看）".into(), true));
-    let joined: String = lines.iter().map(|(s, _)| s.as_str()).collect();
-    assert!(joined.contains("v3"), "missing v3 notice: {joined}");
-    assert!(joined.contains("/health"), "missing /health check: {joined}");
-}
-
-#[test]
 #[cfg(windows)]
 fn shelf_defaults_to_all_books_and_supports_folder_switcher_and_creation() {
     use std::{
@@ -1286,7 +1265,7 @@ fn shelf_defaults_to_all_books_and_supports_folder_switcher_and_creation() {
     });
 
     let (root, mut ui) = modal_test_ui();
-    ui.app().repo.api = api::ApiClient::new(&base, 5, false).unwrap();
+    ui.app().repo.api = api::ApiClient::new(&base, 5).unwrap();
     {
         let mut s = ui.app().repo.api.session.lock().unwrap();
         s.username = "u".into();
@@ -1491,7 +1470,7 @@ fn favored_export_writes_sanitized_txt_and_json_files() {
     });
 
     let root = temporary();
-    let client = api::ApiClient::new(&base, 5, false).unwrap();
+    let client = api::ApiClient::new(&base, 5).unwrap();
     {
         let mut s = client.session.lock().unwrap();
         s.username = "u".into();
@@ -1569,7 +1548,7 @@ fn cloud_history_marks_updates_and_formats_read_time() {
     });
 
     let (root, mut ui) = modal_test_ui();
-    ui.app().repo.api = api::ApiClient::new(&base, 5, false).unwrap();
+    ui.app().repo.api = api::ApiClient::new(&base, 5).unwrap();
     {
         let mut s = ui.app().repo.api.session.lock().unwrap();
         s.username = "u".into();
@@ -1781,268 +1760,48 @@ fn local_books_lists_cached_epubs_only_and_deletes_single_book() {
 }
 
 #[test]
-#[cfg(windows)]
-fn reader_image_page_flash_defaults_off_and_respects_config() {
-    assert!(!store::Config::default().image_page_flash);
-    let mut dark_png = Vec::new();
-    kn_render::Bitmap::new(800, 1200, 0x40)
-        .write_png(&mut dark_png)
-        .unwrap();
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let mut ch_html = String::from("<html><body>");
-    for n in 0..16 {
-        ch_html.push_str(&format!("<p>段落 {n}</p>"));
-    }
-    ch_html.push_str("<div><img src=\"../images/ill.png\"/></div></body></html>");
-    let entries: Vec<(&str, &[u8])> = vec![
-        (
-            "META-INF/container.xml",
-            br#"<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>"#,
-        ),
-        (
-            "OEBPS/book.opf",
-            "<package><metadata><title>闪刷开关测试</title></metadata><manifest><item id=\"ch\" href=\"text/ch.xhtml\"/><item id=\"img\" href=\"images/ill.png\"/></manifest><spine><itemref idref=\"ch\"/></spine></package>".as_bytes(),
-        ),
-        ("OEBPS/text/ch.xhtml", ch_html.as_bytes()),
-        ("OEBPS/images/ill.png", dark_png.as_slice()),
-    ];
-    for (name, bytes) in entries {
-        zip.start_file(name, zip::write::FileOptions::default())
-            .unwrap();
-        zip.write_all(bytes).unwrap();
-    }
-    let (root, mut ui) = modal_test_ui();
-    let store = ui.app().repo.store.clone();
-    let epub_bytes = zip.finish().unwrap().into_inner();
-    let key = epub::import(&store, &"flash-toggle", &epub_bytes, "flash.epub").unwrap();
-
-    ui.push(Box::new(pages::reader::ReaderPage::new(key, "0".into())));
-    ui.settle(std::time::Duration::from_millis(500));
-    let _ = ui.frame();
-
-    // Flip to page 1 (image page) with image_page_flash=false: must NOT force RefreshHint::Flash.
-    tap_ui(&mut ui, 500, 400);
-    ui.settle(std::time::Duration::from_millis(300));
-    let (_, img_hint) = ui.frame();
-    assert_ne!(img_hint, Some(kn_ui::RefreshHint::Flash));
-
-    // Flip back to page 0, enable image_page_flash=true, then flip forward to the image page: must Flash.
-    ui.app().config.image_page_flash = true;
-    tap_ui(&mut ui, 50, 400);
-    ui.settle(std::time::Duration::from_millis(200));
-    let _ = ui.frame();
-    tap_ui(&mut ui, 500, 400);
-    ui.settle(std::time::Duration::from_millis(200));
-    let (_, enabled_hint) = ui.frame();
-    assert_eq!(enabled_hint, Some(kn_ui::RefreshHint::Flash));
-
-    drop(ui);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-#[cfg(windows)]
-fn chapter_start_flash_defaults_on_and_controls_first_page_flash() {
-    assert!(store::Config::default().chapter_start_flash);
-    let (root, mut ui) = modal_test_ui();
-    let store = ui.app().repo.store.clone();
-
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let mut ch_html = String::from("<html><body>");
-    for n in 0..40 {
-        ch_html.push_str(&format!("<p>第 {n} 段用于分页验证章首全刷开关的行为。</p>"));
-    }
-    ch_html.push_str("</body></html>");
-    for (name, bytes) in [
-        (
-            "META-INF/container.xml",
-            br#"<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>"#.as_slice(),
-        ),
-        (
-            "OEBPS/book.opf",
-            "<package><metadata><title>章首全刷测试</title></metadata><manifest><item id=\"c0\" href=\"text/c0.xhtml\"/></manifest><spine><itemref idref=\"c0\"/></spine></package>".as_bytes(),
-        ),
-        ("OEBPS/text/c0.xhtml", ch_html.as_bytes()),
-    ] {
-        zip.start_file(name, zip::write::FileOptions::default())
-            .unwrap();
-        zip.write_all(bytes).unwrap();
-    }
-    let key = epub::import(&store, &"chapter-flash", &zip.finish().unwrap().into_inner(), "cf.epub").unwrap();
-
-    // 默认开启 chapter_start_flash: 从第 1 页翻回第 0 页应请求 Flash。
-    ui.push(Box::new(pages::reader::ReaderPage::new(key.clone(), "0".into())));
-    ui.settle(std::time::Duration::from_millis(500));
-    let _ = ui.frame();
-    tap_ui(&mut ui, 1100, 824);
-    ui.settle(std::time::Duration::from_millis(200));
-    let _ = ui.frame();
-    tap_ui(&mut ui, 100, 824);
-    ui.settle(std::time::Duration::from_millis(200));
-    let (_, back_to_first_on) = ui.frame();
-    assert_eq!(back_to_first_on, Some(kn_ui::RefreshHint::Flash));
-
-    // 关闭 chapter_start_flash: 翻回第 0 页不再强制 Flash。
-    ui.app().config.chapter_start_flash = false;
-    tap_ui(&mut ui, 1100, 824);
-    ui.settle(std::time::Duration::from_millis(200));
-    let _ = ui.frame();
-    tap_ui(&mut ui, 100, 824);
-    ui.settle(std::time::Duration::from_millis(200));
-    let (_, back_to_first_off) = ui.frame();
-    assert_ne!(back_to_first_off, Some(kn_ui::RefreshHint::Flash));
-
-    drop(ui);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-#[cfg(windows)]
-fn settings_refresh_interval_supports_zero_to_thirty_and_sleep_cover_style() {
-    let (root, mut ui) = modal_test_ui();
-    let app = ui.app();
-    assert_eq!(app.config.full_refresh_every, 6);
-    assert_eq!(app.config.sleep_cover_style, "classic");
-
-    let settings = pages::settings::SettingsPage::new(app);
-    ui.push(Box::new(settings));
-    let _ = ui.frame();
-
-    // 切到「显示」分组
-    let disp = ui.hits().rect_of(kn_ui::HitId(11)).unwrap();
-    tap_ui(&mut ui, disp.x + disp.w as i32 / 2, disp.y + disp.h as i32 / 2);
-    let _ = ui.frame();
-
-    // Index 4 in 显示 group is Refresh -> base HitId = 100 + 4*4 = 116 (0=minus, 1=plus)
-    let minus = ui.hits().rect_of(kn_ui::HitId(116)).unwrap();
-    for _ in 0..6 {
-        tap_ui(&mut ui, minus.x + minus.w as i32 / 2, minus.y + minus.h as i32 / 2);
-        let _ = ui.frame();
-    }
-    assert_eq!(ui.app().config.full_refresh_every, 0);
-    assert_eq!(store::Config::load(&root).unwrap().full_refresh_every, 0);
-
-    // Next page (if paginated) holds ChapterStartFlash (10), ImageFlash (11), SleepCoverStyle (12 -> HitId 150)
-    if let Some(next) = ui.hits().rect_of(kn_ui::HitId(3)) {
-        tap_ui(&mut ui, next.x + next.w as i32 / 2, next.y + next.h as i32 / 2);
-        let _ = ui.frame();
-    }
-    let style_row = ui.hits().rect_of(kn_ui::HitId(150)).expect("SleepCoverStyle row missing");
-    tap_ui(&mut ui, style_row.x + style_row.w as i32 / 2, style_row.y + style_row.h as i32 / 2);
-    let _ = ui.frame();
-    let opt1 = ui.hits().rect_of(kn_ui::HitId(710_001)).expect("choice option 1 missing");
-    tap_ui(&mut ui, opt1.x + opt1.w as i32 / 2, opt1.y + opt1.h as i32 / 2);
-    let _ = ui.frame();
-    assert_eq!(ui.app().config.sleep_cover_style, "image");
-    assert_eq!(store::Config::load(&root).unwrap().sleep_cover_style, "image");
-
-    drop(ui);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-#[cfg(windows)]
-fn sleep_page_renders_classic_and_image_only_styles() {
-    let (root, mut ui) = modal_test_ui();
-    let key = model::NovelKey {
-        provider_id: "wenku".into(),
-        novel_id: "s1".into(),
-    };
-    ui.app()
-        .repo
-        .store
-        .update_entry(&key, "测试轻小说书名", |e| {
-            e.progress = Some(store::Progress {
-                chapter_id: "ch1".into(),
-                path: "/p".into(),
-                offset: 0,
-                updated_at: 100,
-                chapter_title: "第一章 启程".into(),
-                page: 3,
-                pages: 10,
-            });
-        })
-        .unwrap();
-
-    for style in ["classic", "image"] {
-        ui.app().config.sleep_cover_style = style.into();
-        let mut page = crate::sleep::SleepPage(None);
-        let mut fonts = kn_render::FontStore::new();
-        let font = fonts
-            .load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf"))
-            .unwrap();
-        let mut glyphs = kn_render::GlyphCache::new(512 * 1024);
-        let mut hits = kn_ui::Hits::default();
-        let mut frame = kn_render::Bitmap::new(1236, 1648, 255);
-        let mut app = Kindlia::new(
-            root.clone(),
-            store::Config {
-                sleep_cover_style: style.into(),
-                ..ui.app().config.clone()
-            },
-            vec![font],
-            1236,
-            1648,
-            300,
-            kn_platform::Frontlight::detect(None),
-        )
-        .unwrap();
-        kn_ui::render_once(&mut app, &mut fonts, &mut glyphs, &mut hits, &mut page, &mut frame);
-        assert!(frame.data().iter().any(|&p| p != 255), "{style} fallback rendered blank");
-
-        let cover = kn_render::Bitmap::new(400, 600, 120);
-        let mut page_with_cover = crate::sleep::SleepPage(Some(cover));
-        let mut frame2 = kn_render::Bitmap::new(1236, 1648, 255);
-        kn_ui::render_once(&mut app, &mut fonts, &mut glyphs, &mut hits, &mut page_with_cover, &mut frame2);
-        assert!(frame2.data().iter().any(|&p| p != 255 && p != 0), "{style} with cover rendered empty");
-    }
-
-    drop(ui);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-#[cfg(windows)]
-fn shortcuts_tip_does_not_clobber_open_shelf_tip() {
+fn android_upgrade_keeps_reading_settings_and_retires_device_options() {
     let root = temporary();
-    let mut fonts = kn_render::FontStore::new();
-    let font = fonts
-        .load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf"))
-        .unwrap();
-    let config = store::Config {
-        api_base_url: "https://example.com".into(),
-        offline: true,
-        operation_tips: true,
-        welcome_skipped: true,
-        ..Default::default()
-    };
-    let app = Kindlia::new(
-        root.clone(),
-        config,
-        vec![font],
-        1236,
-        1648,
-        300,
-        kn_platform::Frontlight::detect(None),
-    )
-    .unwrap();
-    let mut ui = kn_ui::Headless::new(app, fonts, 1236, 1648).unwrap();
-    ui.push(Box::new(pages::library::LibraryPage::shelf()));
-    ui.settle(std::time::Duration::from_millis(200));
-    let _ = ui.frame();
-    assert_eq!(ui.app().tip_open, Some("shelf"));
+    let path = root.join("config.toml");
+    std::fs::write(&path, r#"
+font_size = 46
+night = true
+show_original = true
+lock_pin="obsolete"
+sleep_cover = true
+ui_refresh_mode = "classic"
+landscape = true
+future_preference = 42
+"#).unwrap();
+    let config = store::Config::load(&root).unwrap();
+    assert!(config.night && config.show_original);
+    assert_eq!(config.font_size, 46);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("future_preference"));
+    for name in ["lock_pin", "sleep_cover", "ui_refresh_mode", "landscape"] {
+        assert!(!text.contains(name));
+    }
+    assert_eq!(store::Config::load(&root).unwrap().font_size, 46);
+    std::fs::remove_dir_all(root).unwrap();
+}
 
-    let ok = ui.hits().rect_of(kn_ui::HitId(u32::MAX - 1)).unwrap();
-    tap_ui(&mut ui, ok.x + ok.w as i32 / 2, ok.y + ok.h as i32 / 2);
-    let _ = ui.frame();
-    assert_eq!(ui.app().tip_open, Some("shortcuts"));
-
-    let ok2 = ui.hits().rect_of(kn_ui::HitId(u32::MAX - 1)).unwrap();
-    tap_ui(&mut ui, ok2.x + ok2.w as i32 / 2, ok2.y + ok2.h as i32 / 2);
-    let _ = ui.frame();
-    assert_eq!(ui.app().tip_open, None);
-    assert!(ui.app().config.tips_seen.iter().any(|k| k == "shortcuts"));
-
-    drop(ui);
+#[test]
+fn downloaded_volume_matches_reader_preferences_and_real_files() {
+    let root = temporary();
+    let store = store::Store::new(root.clone(), "http://localhost");
+    let mut config = store::Config::default();
+    let identity = ("book", "v1", false, &config.translation, config.show_original, config.show_translation);
+    let key = epub::import(&store, &identity, &synthetic_epub(), "v1.epub").unwrap();
+    store.write_cache("epub-source", &key, &serde_json::json!({"novel":"book","volume":"v1"})).unwrap();
+    let cached = |config: &store::Config| pages::cloud::has_local_volume(&store, config, "book", "v1", false);
+    assert!(cached(&config));
+    config.show_original = !config.show_original;
+    assert!(!cached(&config));
+    config.show_original = !config.show_original;
+    std::fs::remove_file(epub::file(&store, &key)).unwrap();
+    assert!(!cached(&config));
+    assert!(store.read_cache::<serde_json::Value>("epub-source", &key).is_some());
+    epub::delete_cached(&store, &key).unwrap();
+    assert!(store.read_cache::<serde_json::Value>("epub-source", &key).is_none());
     std::fs::remove_dir_all(root).unwrap();
 }

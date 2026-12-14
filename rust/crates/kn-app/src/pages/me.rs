@@ -1,8 +1,8 @@
 use super::*;
-use crate::Kindlia;
+use crate::Novelink;
 use kn_platform::InputEvent;
 use kn_render::{Bitmap, Rect};
-use kn_ui::{Cx, Page, PageId, RefreshHint, Transition};
+use kn_ui::{Cx, Page, PageId, Transition};
 struct LoginResult(Result<(), String>);
 #[derive(Default)]
 pub struct MePage {
@@ -12,11 +12,11 @@ pub struct MePage {
     about: bool,
     about_backdrop: Option<Bitmap>,
 }
-impl Page<Kindlia> for MePage {
+impl Page<Novelink> for MePage {
     fn id(&self) -> PageId {
         PageId(130)
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, f: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, f: &mut Bitmap) {
         if let Some((_, c)) = &mut self.confirm {
             c.render(cx, f);
             return;
@@ -38,15 +38,17 @@ impl Page<Kindlia> for MePage {
                 cx.hits,
                 &cx.theme,
                 &m,
-                "关于 Kindlia",
+                "关于 Novelink",
                 &[
-                    concat!("Kindlia v", env!("CARGO_PKG_VERSION")),
-                    "AutoNovel 原生 Kindle 客户端",
-                    "基于 KinNovel v1.7.0 · GPL-3.0-or-later",
+                    concat!("Novelink Android v", "beta0.0.1"),
+                    "Novelia 第三方阅读客户端",
+                    "基于 Kindlia 改写 · GPL-3.0-or-later",
+                    "感谢 Kindlia (mmnnwjw) 的开源实现",
+                    crate::update::PROJECT_URL,
                 ],
                 &[
-                    ("检查更新", HitId(25), ButtonStyle::Secondary),
-                    ("好", HitId(1), ButtonStyle::Primary),
+                    ("检查更新", HitId(2), ButtonStyle::Primary),
+                    ("好", HitId(1), ButtonStyle::Secondary),
                 ],
             );
             return;
@@ -127,20 +129,14 @@ impl Page<Kindlia> for MePage {
             .rounded(m.radius)
             .enabled(!self.busy);
 
-        let update_sub = cx
-            .app
-            .pending_update
-            .as_ref()
-            .map(|r| format!("发现新版本 v{}", r.version))
-            .unwrap_or_else(|| concat!("当前版本 v", env!("CARGO_PKG_VERSION")).into());
         let rows_list: [(&str, &str, u32); 7] = [
             ("阅读统计", "阅读时长与偏好概览", 24),
-            ("检查更新", &update_sub, 25),
-            ("设置", "阅读排版、显示、网络与隐私", 20),
+            ("设置", "阅读排版、显示、内容与网络", 20),
             ("本地书籍", "已缓存的 EPUB 文件 · 长按删除", 26),
             ("存储空间", "缓存大小统计与清理", 21),
-            ("关于 Kindlia", "基于 KinNovel v1.7.0 构建", 22),
-            ("退出应用", "返回 Kindle 书架", 23),
+            ("检查更新", "从 GitHub 查询 Novelink 新版本", 25),
+            ("关于 Novelink", "Android 版 · 通过 APK 更新", 22),
+            ("退出应用", "返回系统桌面", 23),
         ];
         let start = card.bottom() as u32 + m.section_gap();
         let avail = cx
@@ -200,21 +196,21 @@ impl Page<Kindlia> for MePage {
             c.set_backdrop(b);
         }
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, e: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, e: &InputEvent) -> Transition<Novelink> {
         if matches!(e,InputEvent::Gesture(g) if g.kind==kn_platform::GestureKind::Down) {
             return Transition::None;
         }
         if self.about {
             match hit(cx, e) {
-                Some(25) => {
-                    self.about = false;
-                    self.about_backdrop = None;
-                    return Transition::Push(Box::new(update::UpdatePage::default()));
-                }
                 Some(1) | Some(u32::MAX) => {
                     self.about = false;
                     self.about_backdrop = None;
-                    cx.request_redraw(RefreshHint::Clean);
+                    cx.request_redraw();
+                }
+                Some(2) => {
+                    self.about = false;
+                    self.about_backdrop = None;
+                    return Transition::Push(Box::new(update::UpdatePage::new()));
                 }
                 _ => {}
             }
@@ -236,7 +232,7 @@ impl Page<Kindlia> for MePage {
                 choice::Event::Selected(_) | choice::Event::Cancel => self.confirm = None,
                 _ => {}
             }
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
             return Transition::None;
         }
         if let Some(t) = tab_input(cx, e, 3) {
@@ -253,26 +249,26 @@ impl Page<Kindlia> for MePage {
             Some(23) => {
                 self.confirm = Some((
                     23,
-                    choice::Choice::new("退出 Kindlia？", ["取消", "退出应用"], Some(0)),
+                    choice::Choice::new("退出 Novelink？", ["取消", "退出应用"], Some(0)),
                 ))
             }
             Some(20) => return Transition::Push(Box::new(settings::SettingsPage::new(cx.app))),
             Some(21) => return Transition::Push(Box::new(storage::StoragePage::default())),
+            Some(25) => return Transition::Push(Box::new(update::UpdatePage::new())),
             Some(22) => {
                 self.about = true;
                 self.about_backdrop = None;
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return Transition::None;
             }
             Some(24) => return Transition::Push(Box::new(stats::StatsPage::default())),
-            Some(25) => return Transition::Push(Box::new(update::UpdatePage::default())),
             Some(26) => return Transition::Push(Box::new(library::LibraryPage::local_books())),
             _ => {}
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
         Transition::None
     }
-    fn on_message(&mut self, cx: &mut Cx<Kindlia>, m: Box<dyn std::any::Any + Send>) {
+    fn on_message(&mut self, cx: &mut Cx<Novelink>, m: Box<dyn std::any::Any + Send>) {
         if let Ok(r) = m.downcast::<LoginResult>() {
             self.busy = false;
             self.notice = match r.0 {
@@ -282,7 +278,7 @@ impl Page<Kindlia> for MePage {
                 }
                 Err(e) => e,
             };
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
         }
     }
 }

@@ -1,36 +1,88 @@
-//! kn-platform: Kindle 设备层。
-//!
-//! - `display`: FBInk 显示 (仅 Linux 目标编译 FBInk), 主机上用 `MemoryDisplay` 代替以便测试。
-//! - `input`: evdev 读取 + 手势识别 (移植自 Python `screen/input/parser.py`)。
-//! - `light`: 前光亮度/色温 (powerd LIPC 属性)。
-//! - `model`: 按机型的能力表 (照搬 KOReader 的 Kindle 机型定义)。
-//! - `power`: LIPC 电源事件 (`lipc-wait-event` 子进程) 与框架进程暂停/恢复。
-//! - `rotation`: 软件旋转 (横屏阅读、倒拿) 的坐标与像素换算。
-//!
-//! 所有会阻塞的东西都暴露 fd, 由 kn-ui 的主循环统一 `poll()`。
+//! Android 视图、输入和生命周期事件。
 
-// 设备专用代码 (evdev 常量、MTK 换页方向等) 在主机构建里用不到
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
-
-pub mod display;
 pub mod gesture;
 pub mod input;
-pub mod light;
-pub mod model;
 pub mod power;
-pub mod rotation;
-pub mod titlebar;
 
-#[cfg(target_os = "linux")]
-mod ffi;
+#[cfg(target_os = "android")]
+pub mod android;
 
-pub use display::{DeviceInfo, Display, MemoryDisplay, RefreshRequest, SwipeDir, Waveform};
+#[cfg(target_os = "android")]
+pub use android::present;
+#[cfg(not(target_os = "android"))]
+pub fn present(_: &kn_render::Bitmap, _: &[kn_render::Rect]) -> bool { true }
 pub use gesture::{Gesture, GestureConfig, GestureKind, GestureRecognizer, TouchSample};
-pub use input::{InputEvent, InputReader, KeyCode};
-pub use light::{Frontlight, LightLevel, LightProp};
-pub use model::ModelCaps;
-pub use power::{PowerEvent, PowerMonitor};
-pub use rotation::Rotation;
+pub use input::{EditorKey, EditorText, InputEvent, InputReader, KeyCode, TouchAction};
+pub use power::LifecycleEvent;
 
-#[cfg(target_os = "linux")]
-pub use display::FbinkDisplay;
+/// 等待平台事件。返回 `true` 表示有新事件（触摸/生命周期/输入法）。
+///
+/// - Android：在事件总线的条件变量上阻塞，超时即返回 `false`。
+/// - 主机：简单睡眠，总是返回 `true`（让主循环继续轮询后台任务）。
+pub fn wait_for_events(timeout: std::time::Duration) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        android::runtime::wait(timeout)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        std::thread::sleep(timeout.min(std::time::Duration::from_millis(20)));
+        true
+    }
+}
+
+/// 取出排队的输入事件（触摸、按键）。
+pub fn drain_input(out: &mut Vec<InputEvent>) {
+    #[cfg(target_os = "android")]
+    android::runtime::take_input(out);
+    #[cfg(not(target_os = "android"))]
+    let _ = out;
+}
+
+/// 取出排队的生命周期事件。
+pub fn drain_lifecycle(out: &mut Vec<LifecycleEvent>) {
+    #[cfg(target_os = "android")]
+    android::runtime::take_lifecycle(out);
+    #[cfg(not(target_os = "android"))]
+    let _ = out;
+}
+
+/// 打断主循环的等待（后台任务完成、需要重绘时调用）。
+pub fn wake() {
+    #[cfg(target_os = "android")]
+    android::runtime::wake();
+}
+
+/// 请求屏幕重绘（`View.invalidate()`）。
+pub fn request_render() {
+    #[cfg(target_os = "android")]
+    android::bridge::request_render();
+}
+
+/// 弹出/收起系统输入法，并同步当前文本与光标。
+pub fn show_keyboard(show: bool, text: &str, cursor: usize, sensitive: bool) {
+    #[cfg(target_os = "android")]
+    android::bridge::show_keyboard(show, text, cursor, sensitive);
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (show, text, cursor, sensitive);
+    }
+}
+
+/// 请求退出应用（Android 结束 Activity）。
+pub fn exit_app() {
+    #[cfg(target_os = "android")]
+    android::bridge::finish_app();
+}
+
+/// 本地时区相对 UTC 的秒数（含夏令时）。`None` = 平台拿不到。
+pub fn utc_offset_seconds() -> Option<i64> {
+    #[cfg(target_os = "android")]
+    {
+        Some(android::bridge::utc_offset_seconds())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}

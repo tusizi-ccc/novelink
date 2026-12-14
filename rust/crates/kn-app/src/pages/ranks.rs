@@ -10,11 +10,11 @@ const CATEGORIES: [(&str, &str, &str, usize); 4] = [
     ("成为小说家：异世界转移/转生", "异世界转移与转生专属排行", "syosetu", 2),
     ("Kakuyomu：流派", "Kakuyomu 综合与流派热门排行", "kakuyomu", 0),
 ];
-impl Page<Kindlia> for RankCategories {
+impl Page<Novelink> for RankCategories {
     fn id(&self) -> PageId {
         PageId(13)
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, f: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, f: &mut Bitmap) {
         header(cx, f, "发现", false);
         let m = cx.app.metrics;
         let seg_y = m.header_h() + m.section_gap();
@@ -58,7 +58,7 @@ impl Page<Kindlia> for RankCategories {
         }
         draw_tabs(cx, f, 2);
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, e: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, e: &InputEvent) -> Transition<Novelink> {
         // 按下反馈由运行时负责；等完整手势再修改页面，避免按下/抬起各整页刷新一次。
         if matches!(e, InputEvent::Gesture(g) if g.kind == kn_platform::GestureKind::Down) {
             return Transition::None;

@@ -1,3 +1,5 @@
+> 上游历史设计文档，仅作溯源。当前 Android 实现见 [项目说明](../README.md) 和 [JNI 接口](../docs/ANDROID-ABI.md)。
+
 # KinNovel — UI design
 
 The Rust implementation (1.x) has its own interface (decided by the user: layouts are redesigned, not ported). Goals, in order:

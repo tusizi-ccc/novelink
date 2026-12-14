@@ -27,7 +27,7 @@ fn parse_level(kn_log: Option<&str>, has_kn_debug: bool) -> LevelFilter {
 }
 
 fn target_allowed(target: &str) -> bool {
-    target.starts_with("kindlia") || target.starts_with("kn_")
+    target.starts_with("novelink") || target.starts_with("kn_")
 }
 
 fn level_tag(level: Level) -> char {
@@ -120,8 +120,8 @@ mod tests {
 
     #[test]
     fn target_filter_accepts_only_kn_crates() {
-        assert!(target_allowed("kindlia::pages::reader"));
-        assert!(target_allowed("kindlia_app::pages::reader"));
+        assert!(target_allowed("novelink::pages::reader"));
+        assert!(target_allowed("novelink_app::pages::reader"));
         assert!(target_allowed("kn_ui::app"));
         assert!(target_allowed("kn_platform::display"));
         assert!(target_allowed("kn_net::client"));

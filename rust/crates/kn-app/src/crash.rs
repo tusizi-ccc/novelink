@@ -7,7 +7,7 @@ pub fn install(root: &Path) {
         let thread = std::thread::current();
         let ts = crate::logging::now_timestamp(false);
         let detail = format!(
-            "Kindlia {} / {}: {info}\n{}",
+            "Novelink {} / {}: {info}\n{}",
             env!("CARGO_PKG_VERSION"),
             thread.name().unwrap_or("unnamed"),
             std::backtrace::Backtrace::force_capture()
@@ -31,5 +31,5 @@ pub fn take_notice(root: &Path) -> Option<String> {
     let _ = file.take(64 * 1024).read_to_string(&mut text);
     let _ = std::fs::remove_file(marker);
     log::warn!("[recovery] {}", text.trim());
-    Some("上次异常退出；阅读进度已尝试恢复，详情见 logs/kindlia.log".into())
+    Some("上次异常退出；阅读进度已尝试恢复，详情见 logs/novelink.log".into())
 }

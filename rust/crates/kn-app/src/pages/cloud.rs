@@ -1,14 +1,16 @@
 mod data;
+#[cfg(test)]
+pub(crate) use data::has_local_volume;
 pub use data::{open_volume, open_volume_with_progress, DownloadStage};
 use data::{fetch, rank_options};
 // AutoNovel 读者功能：复用 KinNovel 列表/分页/键盘，页面只在工作池中请求网络。
 use super::*;
-use crate::{api::encode, model::NovelKey, repository::Repository, store::Config, Kindlia};
+use crate::{api::encode, model::NovelKey, repository::Repository, store::Config, Novelink};
 use kn_platform::{GestureKind, InputEvent};
 use kn_render::{Bitmap, Point, Rect};
 use kn_ui::{
     keyboard::{EditorEvent, TextEditor},
-    Cx, Page, PageId, RefreshHint, Transition,
+    Cx, Page, PageId, Transition,
 };
 use serde_json::{json, Value};
 use std::any::Any;
@@ -96,7 +98,7 @@ pub struct CloudPage {
     history_paused: Option<bool>,
     download_progress: Option<f32>,
     wenku_resume: Option<(crate::model::NovelKey, String)>,
-    pending: Option<Transition<Kindlia>>,
+    pending: Option<Transition<Novelink>>,
     covers: crate::cover_cache::Cache<Option<Bitmap>>,
 }
 fn string(v: &Value, k: &str) -> String {
@@ -238,10 +240,10 @@ impl CloudPage {
             Mode::Comments(..) => "书籍评论",
         }
     }
-    fn load(&mut self, cx: &mut Cx<Kindlia>) {
+    fn load(&mut self, cx: &mut Cx<Novelink>) {
         self.load_with_cache(cx, true);
     }
-    fn load_with_cache(&mut self, cx: &mut Cx<Kindlia>, cache_first: bool) {
+    fn load_with_cache(&mut self, cx: &mut Cx<Novelink>, cache_first: bool) {
         if self.loading {
             return;
         }
@@ -266,7 +268,7 @@ impl CloudPage {
             self.pages = 1;
             self.page = 0;
             self.notice = "登录后同步与查看云端阅读历史".into();
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
             return;
         }
         self.loading = true;
@@ -286,6 +288,7 @@ impl CloudPage {
                 });
             }
         }
+        let config = cx.app.config.clone();
         let mode = self.mode.clone();
         let page = self.page;
         let rows = self.rows;
@@ -303,7 +306,7 @@ impl CloudPage {
             if repo.offline || cache_first {
                 let mut cached = repo.clone();
                 cached.offline = true;
-                let result = fetch(&cached, &mode, page, rows, rank);
+                let result = fetch(&cached, &config, &mode, page, rows, rank);
                 if repo.offline {
                     poster.post(ResultMessage(generation, result));
                     return;
@@ -314,13 +317,13 @@ impl CloudPage {
             }
             if let Some(spawner) = spawner {
                 spawner.spawn_on(kn_ui::Lane::Net, true, move || {
-                    ResultMessage(generation, fetch(&repo, &mode, page, rows, rank))
+                    ResultMessage(generation, fetch(&repo, &config, &mode, page, rows, rank))
                 });
             }
         });
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
     }
-    fn mutate(&mut self, cx: &mut Cx<Kindlia>, method: &str, path: String, body: Value) {
+    fn mutate(&mut self, cx: &mut Cx<Novelink>, method: &str, path: String, body: Value) {
         if self.loading {
             return;
         }
@@ -340,7 +343,7 @@ impl CloudPage {
                 api.mutate(&method, &path, &body)
             })
         });
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
     }
     fn editor(&mut self, text: &str, kind: u8) {
         self.editor
@@ -380,10 +383,12 @@ impl CloudPage {
         }
         best.map(|(_, k, c)| (k, c))
     }
-    fn submit(&mut self, cx: &mut Cx<Kindlia>) {
+    fn submit(&mut self, cx: &mut Cx<Novelink>) {
         let text = self.editor.text();
+        self.editor.finish();
         self.editing = false;
         if text.trim().is_empty() {
+            cx.request_redraw();
             return;
         }
         match &self.mode.clone() {
@@ -424,7 +429,7 @@ impl CloudPage {
         }
     }
 }
-impl Page<Kindlia> for CloudPage {
+impl Page<Novelink> for CloudPage {
     fn id(&self) -> PageId {
         PageId(if self.root && !self.searching {
             if matches!(self.mode, Mode::History) {
@@ -436,7 +441,7 @@ impl Page<Kindlia> for CloudPage {
             50
         })
     }
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, _: bool) {
+    fn enter(&mut self, cx: &mut Cx<Novelink>, _: bool) {
         let m = cx.app.metrics;
         let gap = m.section_gap();
         let bar_h = (m.touch as f32 * 0.92).round() as u32;
@@ -484,20 +489,24 @@ impl Page<Kindlia> for CloudPage {
             p.set_backdrop(bg);
         }
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         self.render_view(cx, frame)
     }
 
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, event: &InputEvent) -> Transition<Kindlia> {
+    fn leave(&mut self, _: &mut Cx<Novelink>) {
+        self.editor.finish();
+    }
+
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
         self.handle_input(cx, event)
     }
 
-    fn on_message(&mut self, cx: &mut Cx<Kindlia>, msg: Box<dyn Any + Send>) {
+    fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
         let msg = match msg.downcast::<PauseState>() {
             Ok(p) => {
                 if let Ok(paused) = p.0 {
                     self.history_paused = Some(paused);
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 }
                 return;
             }
@@ -526,7 +535,7 @@ impl Page<Kindlia> for CloudPage {
                     }
                     Err(e) => self.notice = e,
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -542,7 +551,7 @@ impl Page<Kindlia> for CloudPage {
                     }
                     Err(e) => self.notice = e,
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -553,7 +562,7 @@ impl Page<Kindlia> for CloudPage {
                     let failed = r.2;
                     self.covers.finish(r.0, r.1.ok(), failed);
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(m) => m,
@@ -563,7 +572,7 @@ impl Page<Kindlia> for CloudPage {
                 if p.0 == self.generation && self.loading {
                     self.notice = p.1;
                     self.download_progress = p.2;
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 }
                 return;
             }
@@ -586,10 +595,10 @@ impl Page<Kindlia> for CloudPage {
                 }
                 Err(e) => self.notice = e,
             }
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
         }
     }
-    fn take_transition(&mut self) -> Transition<Kindlia> {
+    fn take_transition(&mut self) -> Transition<Novelink> {
         self.pending.take().unwrap_or(Transition::None)
     }
 }

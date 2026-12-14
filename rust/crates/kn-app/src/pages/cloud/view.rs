@@ -1,7 +1,7 @@
 use super::*;
 
 impl CloudPage {
-    pub(super) fn render_view(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    pub(super) fn render_view(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         if let Some((_, picker)) = &mut self.choice {
             picker.render(cx, frame);
             return;
@@ -537,11 +537,42 @@ impl CloudPage {
                     );
                     cx.hits.add(HitId(200 + i as u32), rect);
                 } else {
+                    let mut title = item.title.as_str();
+                    let abbreviated;
+                    if volume_catalog {
+                        // Keep the volume number at the end of long file names visible.
+                        title = title.strip_suffix(".epub").or_else(|| title.strip_suffix(".EPUB")).unwrap_or(title);
+                        // Site file names commonly end with the author and illustrator.
+                        if let Some((name, credits)) = title.rsplit_once(" - ") {
+                            if credits.contains(" & ") && !name.is_empty() {
+                                title = name;
+                            }
+                        }
+                        let ink = Ink {
+                            fonts: cx.fonts,
+                            glyphs: cx.glyphs,
+                            chain: &cx.app.ui_fonts,
+                        };
+                        let width = w.saturating_sub(2 * m.margin) as f32;
+                        if ink.width(title, m.body) > width {
+                            let mut tail = "";
+                            for (start, _) in title.char_indices().rev().take(14) {
+                                let suffix = &title[start..];
+                                if ink.width(suffix, m.body) > width * 0.40 {
+                                    break;
+                                }
+                                tail = suffix;
+                            }
+                            let prefix = ink.fit(title, m.body, width - ink.width(tail, m.body) - 2.0);
+                            abbreviated = format!("{prefix}{tail}");
+                            title = &abbreviated;
+                        }
+                    }
                     row(
                         cx,
                         frame,
                         rect,
-                        &item.title,
+                        title,
                         &item.subtitle,
                         "",
                         Some(200 + i as u32),

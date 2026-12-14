@@ -3,7 +3,7 @@ use super::*;
 use crate::comment_format::{self, Action, Line};
 use kn_platform::InputEvent;
 use kn_render::{Bitmap, Rect};
-use kn_ui::{Cx, Page, PageId, RefreshHint, Transition};
+use kn_ui::{Cx, Page, PageId, Transition};
 use std::collections::HashSet;
 pub const HELP:&str="**粗体文字**\n*斜体文字*\n~~删除的文字~~\n`代码`\n[链接文字](https://example.com)\nhttps://example.com\n- 无序列表项\n1. 有序列表项\n1. 下一项\n直接换行\n换行后的文字\n!!剧透内容!!\n::: star 4.5\n::: details 点击展开\n折叠内容\n:::";
 pub struct FormattedPage {
@@ -30,7 +30,7 @@ impl FormattedPage {
         }
     }
 }
-impl Page<Kindlia> for FormattedPage {
+impl Page<Novelink> for FormattedPage {
     fn id(&self) -> PageId {
         PageId(138)
     }
@@ -44,10 +44,7 @@ impl Page<Kindlia> for FormattedPage {
     fn set_backdrop(&mut self, bg: Option<Bitmap>) {
         self.bg = bg;
     }
-    fn flash_on_enter(&self) -> bool {
-        false
-    }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, f: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, f: &mut Bitmap) {
         if let Some(bg) = &self.bg {
             f.blit(bg, bg.bounds(), 0, 0);
         }
@@ -147,7 +144,7 @@ impl Page<Kindlia> for FormattedPage {
             self.page + 1 < pages,
         );
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, e: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, e: &InputEvent) -> Transition<Novelink> {
         match page_hit(cx, e) {
             Some(1) => return Transition::Back,
             Some(2) => self.page = self.page.saturating_sub(1),
@@ -172,7 +169,7 @@ impl Page<Kindlia> for FormattedPage {
             }
             _ => {}
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
         Transition::None
     }
 }

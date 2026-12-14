@@ -1,9 +1,11 @@
+//! Novelink Android 入口。
+//! Android 通过 JNI 启动。命令行仅供开发机预览。
 mod profile;
-// Kindlia KUAL 入口与主机无设备预览入口。
-use kindlia_app::{
+
+use novelink_app::{
     pages,
     store::{self, Config},
-    Kindlia,
+    Novelink,
 };
 use kn_render::{FontId, FontStore};
 use std::{path::Path, time::Duration};
@@ -22,16 +24,16 @@ fn load_fonts(fonts: &mut FontStore, config: &Config, root: &Path) -> Result<Vec
             }
         })
         .collect();
+    // Android 的系统中文字体（只列常见路径；不存在就跳过，由应用内字体兜底）。
     paths.extend(
         [
-            "/usr/java/lib/fonts/STHeitiMedium.ttf",
-            "/usr/java/lib/fonts/TBGothicMed_213.ttf",
-            "/usr/java/lib/fonts/TBMinchoMedium_213.ttf",
-            "/usr/java/lib/fonts/MTChineseSurrogates.ttf",
-            "/usr/java/lib/fonts/code2000.ttf",
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/NotoSansSC-Regular.otf",
+            "/system/fonts/NotoSansHans-Regular.otf",
+            "/system/fonts/DroidSansFallback.ttf",
+            "/system/fonts/SourceHanSans-Regular.ttc",
+            // 开发机预览
             "C:/Windows/Fonts/msyh.ttc",
-            "C:/Windows/Fonts/YuGothR.ttc",
-            "C:/Windows/Fonts/meiryo.ttc",
             "C:/Windows/Fonts/simhei.ttf",
         ]
         .iter()
@@ -52,7 +54,7 @@ fn load_fonts(fonts: &mut FontStore, config: &Config, root: &Path) -> Result<Vec
         }
     }
     let primary_available = !chain.is_empty();
-    // Keep the source project's compact symbols/emoji fallback at the end of every UI/reader chain.
+    // 内置的符号/emoji 兜底字体永远接在链尾。
     for bytes in [
         include_bytes!("../data/KinNovelSymbols.ttf").as_slice(),
         include_bytes!("../data/NotoEmoji-subset.ttf").as_slice(),
@@ -64,9 +66,8 @@ fn load_fonts(fonts: &mut FontStore, config: &Config, root: &Path) -> Result<Vec
         );
     }
     if !primary_available {
-        return Err("找不到字体，请在 config.toml 的 font_paths 中配置中日文字体".into());
+        return Err("找不到字体，请在 config.toml 的 font_paths 中配置中文字体".into());
     }
-    // 回退链能否覆盖常用假名明确记录；不假设系统中文字体一定覆盖日文。
     for ch in ['あ', 'ア', '漢'] {
         let supported = chain.iter().any(|font| fonts.has_char(*font, ch));
         if !supported {
@@ -84,8 +85,8 @@ fn load_fonts(fonts: &mut FontStore, config: &Config, root: &Path) -> Result<Vec
     Ok(chain)
 }
 
-fn start_page(args: &[String]) -> Option<Box<dyn kn_ui::Page<Kindlia>>> {
-    let key = |i: usize| kindlia_app::model::NovelKey {
+fn start_page(args: &[String]) -> Option<Box<dyn kn_ui::Page<Novelink>>> {
+    let key = |i: usize| novelink_app::model::NovelKey {
         provider_id: args[i + 1].clone(),
         novel_id: args[i + 2].clone(),
     };
@@ -119,6 +120,7 @@ fn start_page(args: &[String]) -> Option<Box<dyn kn_ui::Page<Kindlia>>> {
     }
 }
 
+/// 开发机上的无设备渲染快照（`--preview`），不依赖任何 Kindle 硬件。
 fn preview(
     args: &[String],
     root: std::path::PathBuf,
@@ -127,14 +129,13 @@ fn preview(
 ) -> Result<(), String> {
     let mut fonts = FontStore::new();
     let chain = load_fonts(&mut fonts, &config, &root)?;
-    let app = Kindlia::new(
+    let app = Novelink::new(
         root,
         config,
         chain,
         1236,
         1648,
         300,
-        kn_platform::Frontlight::detect(None),
     )?;
     let settings = args
         .iter()
@@ -167,7 +168,7 @@ fn preview(
                 let r = headless
                     .hits()
                     .rect_of(kn_ui::HitId(id))
-                    .ok_or_else(|| format!("页面不存在命中 {id}"))?;
+                    .ok_or_else(|| format!("页面上不存在命中 {id}"))?;
                 (r.x + r.w as i32 / 2, r.y + r.h as i32 / 2)
             } else if kind == kn_platform::GestureKind::Tap {
                 let value = args.get(i + 1).ok_or("--tap 需要 X,Y")?;
@@ -188,7 +189,6 @@ fn preview(
             headless.settle(Duration::from_secs(3));
         }
     }
-    // Rendering can enqueue cover requests; settle those before exporting the final image.
     let _ = headless.frame();
     headless.settle(Duration::from_secs(3));
     let (frame, _) = headless.frame();
@@ -209,134 +209,20 @@ fn preview(
     Ok(())
 }
 
-/// 默认普通 UI 波形: 黑白 REAGL 机型走 REAGL (硬件残影抑制、无闪屏、不降级为 DU);
-/// 彩屏与不支持 REAGL 的旧机型用 GL16 (避免 CFA 下 AUTO 选出局部闪刷或 GLR16 警告)。
-fn default_ui_waveform(info: &kn_platform::DeviceInfo) -> kn_platform::Waveform {
-    if info.supports_reagl && info.bytes_per_pixel == 1 {
-        kn_platform::Waveform::Reagl
-    } else {
-        kn_platform::Waveform::Gl16
-    }
-}
-
-/// 允许通过 `KN_UI_WFM=reagl|auto|gl16|gc16` 在设备上做对比测试, 未设置或无效时回退默认策略。
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn ui_waveform_for(info: &kn_platform::DeviceInfo) -> kn_platform::Waveform {
-    match std::env::var("KN_UI_WFM")
-        .ok()
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("reagl") => kn_platform::Waveform::Reagl,
-        Some("auto") => kn_platform::Waveform::Auto,
-        Some("gl16") => kn_platform::Waveform::Gl16,
-        Some("gc16") => kn_platform::Waveform::Gc16,
-        _ => default_ui_waveform(info),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn device(root: std::path::PathBuf, config: Config) -> Result<(), String> {
-    use kn_platform::{Display, FbinkDisplay, GestureConfig, InputReader, PowerMonitor};
-    log::info!("kindlia {}", env!("CARGO_PKG_VERSION"));
-    let mut display = FbinkDisplay::open().map_err(|e| e.to_string())?;
-    let info = display.info().clone();
-    let orientation = std::env::var("KN_ORIENTATION").unwrap_or_default();
-    let upside_down = info.has_gsensor()
-        && kn_platform::input::startup_upside_down(&info.device_name, &orientation);
-    if info.has_gsensor() {
-        display.assume_fb_upside_down(upside_down);
-        display.set_rotation(kn_platform::Rotation::new(if upside_down { 2 } else { 0 }));
-    }
-    kindlia_app::crash::install(&root);
-    let crash_notice = kindlia_app::crash::take_notice(&root);
-    let mut fonts = FontStore::new();
-    let chain = load_fonts(&mut fonts, &config, &root)?;
-    let mut app = Kindlia::new(
-        root,
-        config,
-        chain,
-        info.width,
-        info.height,
-        info.dpi,
-        kn_platform::Frontlight::detect(info.caps),
-    )?;
-    app.startup_notice = crash_notice;
-    let mut input =
-        InputReader::open(&info, GestureConfig::default()).map_err(|e| e.to_string())?;
-    if upside_down {
-        input.set_rotation(kn_platform::Rotation::new(2));
-    }
-    kn_platform::display::set_swipe_steps(app.config.swipe_steps.clamp(6, 60));
-    let policy = kn_ui::RefreshPolicy {
-        full_refresh_every: app.config.full_refresh_every.min(30) as f32,
-        supports_reagl: info.supports_reagl,
-        flash_every_turn: app.config.page_flash,
-        ui_mode: if app.config.ui_refresh_mode == "classic" {
-            kn_ui::UiRefreshMode::Classic
-        } else {
-            kn_ui::UiRefreshMode::Smooth
-        },
-        ui_waveform: ui_waveform_for(&info),
-        ..Default::default()
-    };
-    kn_ui::run(
-        app,
-        Box::new(display),
-        fonts,
-        input,
-        PowerMonitor::start(),
-        kn_ui::RefreshScheduler::new(info.width, info.height, policy),
-    )
-    .map_err(|e| e.to_string())
-}
-#[cfg(not(target_os = "linux"))]
-fn device(_root: std::path::PathBuf, _config: Config) -> Result<(), String> {
-    Err("设备入口只支持 Kindle；主机请用 --preview output.pgm".into())
-}
-
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
-    #[cfg(target_os = "linux")]
-    if args.len() == 3 && matches!(args[1].as_str(), "--hide-titlebar" | "--restore-titlebar") {
-        let path = std::path::Path::new(&args[2]);
-        let result = if args[1] == "--hide-titlebar" {
-            kn_platform::titlebar::hide(path)
-        } else {
-            kn_platform::titlebar::restore(path)
-        };
-        if let Err(e) = result {
-            log::error!("[titlebar] {} failed: {e}", args[1]);
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
-    if args.iter().any(|s| s == "--refresh-display") {
-        kn_platform::display::refresh_system_screen().map_err(|e| e.to_string())?;
-        log::info!("[display] 已刷新原生画面");
-        return Ok(());
-    }
-    if args.iter().any(|s| s == "--restore-display") {
-        #[cfg(target_os = "linux")]
-        kn_platform::display::restore_after_crash();
-        return Ok(());
-    }
     if args.iter().any(|s| s == "--help") {
-        println!("Kindlia\n  --preview OUT.pgm [--discover | --book PROVIDER NOVEL | --read PROVIDER NOVEL CHAPTER]\n  [--settings | --wenku NOVEL] [--offline] [--tap X,Y] [--swipe-left | --swipe-right]\n  --check-volume NOVEL VOLUME [--human] (不启动 UI)\n  --profile-epub FILE (本地离线性能采样，不启动 UI)\n数据目录：KINDLIA_HOME，设备默认 /mnt/us/extensions/kindlia");
+        println!(
+            "Novelink (Android)\n  \
+             设备入口：由 Android 的 MainActivity 通过 JNI 启动，无需命令行。\n  \
+             开发机预览：--preview OUT.png [--discover | --book PROVIDER NOVEL | \
+             --read PROVIDER NOVEL CHAPTER | --wenku NOVEL] [--settings] [--offline] \
+             [--tap X,Y | --tap-hit ID | --swipe-left | --swipe-right | --swipe-down]\n  \
+             数据目录：NOVELINK_HOME（Android 上由 Activity 的 filesDir 注入）"
+        );
         return Ok(());
     }
     let root = store::root_dir();
-    kindlia_app::update_install::recover_install(&root);
-    if args.iter().any(|s| s == "--recover-update") {
-        return Ok(());
-    }
-    kindlia_app::migration::device(&root)?;
-    if args.iter().any(|s| s == "--migrate-data") {
-        println!("Kindlia data migration complete");
-        return Ok(());
-    }
     let mut config = Config::load(&root)?;
     if args.iter().any(|s| s == "--offline") {
         config.offline = true;
@@ -348,105 +234,22 @@ fn run() -> Result<(), String> {
             config,
         );
     }
-    if let Some(i) = args.iter().position(|s| s == "--check-volume") {
-        let novel = args
-            .get(i + 1)
-            .ok_or("--check-volume 需要小说 ID 和卷文件名")?;
-        let volume = args.get(i + 2).ok_or("--check-volume 需要卷文件名")?;
-        let mut api = kindlia_app::api::ApiClient::new(
-            &config.api_base_url,
-            config.timeout_secs,
-            config.strict_tls,
-        )?;
-        api.configure_gateway(
-            config.gateway_enabled,
-            &config.gateway_url,
-            &config.gateway_key,
-        )?;
-        let store = store::Store::new(root, &config.api_base_url);
-        let repo = kindlia_app::repository::Repository {
-            api,
-            store,
-            offline: false,
-        };
-        let key = pages::cloud::open_volume(
-            &repo,
-            &config,
-            novel,
-            volume,
-            args.iter().any(|s| s == "--human"),
-        )?;
-        let book = kindlia_app::epub::index(&repo.store, &key)?;
-        println!("EPUB OK: {} chapters={}", book.title, book.chapters.len());
-        return Ok(());
-    }
     if let Some(i) = args.iter().position(|s| s == "--preview") {
-        preview(
+        return preview(
             &args,
             root,
             config,
             args.get(i + 1).ok_or("--preview 需要输出文件名")?,
-        )
-    } else {
-        device(root, config)
+        );
     }
+    // Android 上没有命令行启动路径。
+    Err("Novelink 是 Android 应用：请通过 Android 启动器打开，或用 --preview 在开发机上预览。".into())
 }
+
 fn main() {
-    kindlia_app::logging::init();
+    novelink_app::logging::init();
     if let Err(e) = run() {
-        log::error!("[kindlia] {e}");
+        log::error!("[novelink] {e}");
         std::process::exit(1);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::default_ui_waveform;
-    use kn_platform::{DeviceInfo, Waveform};
-
-    #[test]
-    fn default_ui_waveform_selects_reagl_for_bw_reagl_and_gl16_for_color_or_legacy() {
-        let base = DeviceInfo {
-            bytes_per_pixel: 1,
-            supports_reagl: true,
-            ..DeviceInfo::default()
-        };
-        assert_eq!(
-            default_ui_waveform(&DeviceInfo {
-                is_mtk: true,
-                ..base.clone()
-            }),
-            Waveform::Reagl
-        );
-        assert_eq!(
-            default_ui_waveform(&DeviceInfo {
-                is_mtk: false,
-                ..base.clone()
-            }),
-            Waveform::Reagl
-        );
-        assert_eq!(
-            default_ui_waveform(&DeviceInfo {
-                is_mtk: true,
-                bytes_per_pixel: 3,
-                ..base.clone()
-            }),
-            Waveform::Gl16
-        );
-        assert_eq!(
-            default_ui_waveform(&DeviceInfo {
-                is_mtk: true,
-                bytes_per_pixel: 4,
-                ..base.clone()
-            }),
-            Waveform::Gl16
-        );
-        assert_eq!(
-            default_ui_waveform(&DeviceInfo {
-                supports_reagl: false,
-                ..base
-            }),
-            Waveform::Gl16
-        );
     }
 }

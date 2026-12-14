@@ -1,5 +1,5 @@
 //! 登录页。两种入口:
-//! - 欢迎页: 联网启动、没有登录、也没点过「先逛逛」时代替书架作为首页 (`Kindlia::home_page`)。
+//! - 欢迎页: 联网启动、没有登录、也没点过「先逛逛」时代替书架作为首页 (`Novelink::home_page`)。
 //!   登录成功或「先逛逛」后以书架为根。
 //! - 普通登录页: 「我的」账号卡片、需要登录的页面 (历史、评论、通知、商城) 的「登录」按钮压栈进入, 成功后返回。
 //!
@@ -14,9 +14,9 @@ use kn_platform::{GestureKind, InputEvent};
 use kn_render::{Bitmap, Point, Rect};
 use kn_ui::keyboard::{EditorEvent, TextEditor};
 use kn_ui::widgets::{self, ButtonStyle, Ink, Metrics};
-use kn_ui::{Cx, HitId, Hits, Page, PageId, RefreshHint, Theme, Transition};
+use kn_ui::{Cx, HitId, Hits, Page, PageId, Theme, Transition};
 
-use crate::Kindlia;
+use crate::Novelink;
 
 const HIT_BACK: HitId = HitId(1);
 const HIT_EMAIL: HitId = HitId(2);
@@ -49,7 +49,7 @@ pub struct LoginPage {
     /// 键盘顶边 (上次绘制); 点它上面的空白处收起键盘
     keys_top: i32,
     /// 登录成功或「先逛逛」后的导航 (`take_transition`)
-    done: Option<Transition<Kindlia>>,
+    done: Option<Transition<Novelink>>,
 }
 
 impl LoginPage {
@@ -60,6 +60,7 @@ impl LoginPage {
         let mut password = TextEditor::new(PASSWORD_BASE, "");
         password.set_chinese(false);
         password.set_masked(true);
+        password.set_sensitive(true);
         password.set_max_chars(256);
         LoginPage {
             welcome,
@@ -98,28 +99,26 @@ impl LoginPage {
         }
     }
 
-    fn focus(&mut self, cx: &mut Cx<Kindlia>, field: Option<Field>) {
+    fn focus(&mut self, cx: &mut Cx<Novelink>, field: Option<Field>) {
         if self.focus == field {
             return;
         }
         if let Some(old) = self.focus {
             self.editor(old).finish();
         }
-        let hint = if self.focus.is_some() != field.is_some() {
-            RefreshHint::Clean
-        } else {
-            RefreshHint::Ui
-        };
         self.focus = field;
-        cx.request_ui_redraw(hint);
+        if let Some(f) = field {
+            self.editor(f).begin_edit();
+        }
+        cx.request_redraw();
     }
 
-    fn submit(&mut self, cx: &mut Cx<Kindlia>) {
+    fn submit(&mut self, cx: &mut Cx<Novelink>) {
         if self.logging_in {
             return;
         }
-        self.email.finish();
-        self.password.finish();
+        self.focus(cx, None);
+        cx.request_redraw();
         let username = self.email.text().trim().to_owned();
         let password = self.password.text();
         if username.is_empty() || password.is_empty() {
@@ -131,19 +130,18 @@ impl LoginPage {
             return;
         }
         self.logging_in = true;
-        self.focus(cx, None);
         self.password.set_text("");
         let api = cx.app.repo.api.clone();
         cx.spawn(move || LoginDone(api.login(&username, &password)));
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
     }
-    fn finish(&mut self, cx: &mut Cx<Kindlia>) {
+    fn finish(&mut self, cx: &mut Cx<Novelink>) {
         self.done = Some(if self.welcome {
             Transition::Root(Box::new(super::library::LibraryPage::shelf()))
         } else {
             Transition::Back
         });
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
     }
 }
 
@@ -188,12 +186,12 @@ fn draw_idle_field(
     hits.add(id, r).rounded(m.radius);
 }
 
-impl Page<Kindlia> for LoginPage {
+impl Page<Novelink> for LoginPage {
     fn id(&self) -> PageId {
         PageId(190)
     }
 
-    fn render(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         let theme = cx.theme;
         let m = cx.app.metrics;
         let chain = cx.app.ui_fonts.clone();
@@ -209,7 +207,7 @@ impl Page<Kindlia> for LoginPage {
             &theme,
             &m,
             if self.welcome { "欢迎" } else { "登录" },
-            &super::status_text(),
+            "",
             back,
             false,
         );
@@ -222,7 +220,7 @@ impl Page<Kindlia> for LoginPage {
         let mut y = bar.bottom() + m.margin as i32;
 
         let title = if self.welcome {
-            "欢迎使用 Kindlia"
+            "欢迎使用 Novelink"
         } else {
             "登录 Novelia 账号"
         };
@@ -383,11 +381,17 @@ impl Page<Kindlia> for LoginPage {
         super::tips::show(cx, frame, &super::tips::KEYBOARD, self.focus.is_some());
     }
 
-    fn take_transition(&mut self) -> Transition<Kindlia> {
+    fn leave(&mut self, _: &mut Cx<Novelink>) {
+        self.email.finish();
+        self.password.finish();
+        self.focus = None;
+    }
+
+    fn take_transition(&mut self) -> Transition<Novelink> {
         self.done.take().unwrap_or(Transition::None)
     }
 
-    fn on_message(&mut self, cx: &mut Cx<Kindlia>, msg: Box<dyn Any + Send>) {
+    fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
         if let Ok(done) = msg.downcast::<LoginDone>() {
             self.logging_in = false;
             match done.0 {
@@ -401,15 +405,37 @@ impl Page<Kindlia> for LoginPage {
                 }
                 Err(e) => {
                     self.message = Some(format!("登录失败: {e}"));
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 }
             }
         }
     }
 
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, event: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
         if super::tips::input(cx, event, &super::tips::KEYBOARD) {
             return Transition::None;
+        }
+        if super::back_pressed(event) {
+            if self.focus.is_some() {
+                self.focus(cx, None);
+                return Transition::None;
+            }
+            return if self.welcome { Transition::Exit } else { Transition::Back };
+        }
+        // 系统输入法事件：文本整体替换 / 回车 / 退格
+        if let Some(field) = self.focus {
+            let ev = kn_ui::keyboard::editor_input(self.editor(field), event);
+            if let Some(ev) = ev {
+                match ev {
+                    EditorEvent::None => {}
+                    EditorEvent::Edited => cx.request_redraw(),
+                    EditorEvent::Submit if field == Field::Email => {
+                        self.focus(cx, Some(Field::Password))
+                    }
+                    EditorEvent::Submit => self.submit(cx),
+                }
+                return Transition::None;
+            }
         }
         let InputEvent::Gesture(g) = event else {
             return Transition::None;
@@ -425,7 +451,7 @@ impl Page<Kindlia> for LoginPage {
             if let Some(hit) = hit.filter(|h| self.editor(field).owns(*h)) {
                 match self.editor(field).on_gesture(hit, g.kind) {
                     EditorEvent::None => {}
-                    EditorEvent::Edited => cx.request_redraw(RefreshHint::Ui),
+                    EditorEvent::Edited => cx.request_redraw(),
                     EditorEvent::Submit if field == Field::Email => {
                         self.focus(cx, Some(Field::Password))
                     }
@@ -445,7 +471,7 @@ impl Page<Kindlia> for LoginPage {
             Some(HIT_SHOW) => {
                 let masked = self.password.is_masked();
                 self.password.set_masked(!masked);
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(HIT_LOGIN) => self.submit(cx),
             Some(HIT_SKIP) => {

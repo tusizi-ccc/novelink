@@ -1,11 +1,11 @@
 [package]
-name = "kindlia-app"
+name = "novelink-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "kindlia"
+name = "novelink"
 path = "src/main.rs"
 
 [dependencies]
@@ -25,4 +25,3 @@ roxmltree = "0.20"
 libc.workspace = true
 simplecss = "0.2.2"
 
-ring = "0.17"

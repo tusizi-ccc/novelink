@@ -8,8 +8,6 @@
 mod bitmap;
 mod geom;
 pub mod image;
-#[cfg(target_os = "linux")]
-mod mapped_font;
 mod text;
 
 pub use bitmap::Bitmap;

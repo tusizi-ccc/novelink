@@ -3,7 +3,7 @@ use crate::{
     model::NovelKey,
     repository::Repository,
     store::{self, Store},
-    Kindlia,
+    Novelink,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -104,7 +104,7 @@ fn flush(repo: &Repository, user: &str) -> Result<String, String> {
     }
     Ok("Web阅读记录已同步；文库进度保存在本机".into())
 }
-pub fn start(cx: &mut kn_ui::Cx<Kindlia>) {
+pub fn start(cx: &mut kn_ui::Cx<Novelink>) {
     if cx.app.history_syncing || cx.app.repo.offline || !cx.app.repo.api.signed_in() {
         return;
     }
@@ -118,7 +118,7 @@ pub fn start(cx: &mut kn_ui::Cx<Kindlia>) {
         let _ = saved.recv();
         let result = flush(&repo, &user);
         let refreshed=repo.api.session.lock().unwrap_or_else(|e|e.into_inner()).clone();
-        Box::new(move |app: &mut Kindlia| {
+        Box::new(move |app: &mut Novelink| {
             app.history_syncing = false;
             if app.repo.api.username()!=user{return;}
             {
@@ -137,7 +137,7 @@ pub fn start(cx: &mut kn_ui::Cx<Kindlia>) {
     });
 }
 
-pub fn manage(cx: &mut kn_ui::Cx<Kindlia>, selection: usize) {
+pub fn manage(cx: &mut kn_ui::Cx<Novelink>, selection: usize) {
     if selection == 0 {
         start(cx);
         return;
@@ -165,7 +165,7 @@ pub fn manage(cx: &mut kn_ui::Cx<Kindlia>, selection: usize) {
                     Ok("云端阅读历史已暂停".into())
                 }
             });
-        Box::new(move |app: &mut Kindlia| {
+        Box::new(move |app: &mut Novelink| {
             app.history_syncing = false;
             if app.repo.api.username()==user {app.history_status = result.unwrap_or_else(|e| format!("云端历史：{e}"));}
         })

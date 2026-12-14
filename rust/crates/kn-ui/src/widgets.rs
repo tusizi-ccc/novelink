@@ -112,7 +112,7 @@ pub enum HeaderIcon {
     Search,
 }
 
-/// 顶栏: 返回箭头 (可选)、标题、右侧状态文字 (时间 · 电量)、主页图标 (可选)。返回顶栏矩形。
+/// 顶栏: 返回箭头 (可选)、标题、可选附注、主页图标 (可选)。返回顶栏矩形。
 pub fn header(ink: &mut Ink, frame: &mut Bitmap, theme: &Theme, m: &Metrics, title: &str, status: &str, back: bool, home: bool) -> Rect {
     header_with_icon(ink, frame, theme, m, title, status, back, home.then_some(HeaderIcon::Home))
 }
@@ -167,7 +167,8 @@ pub fn header_with_icon(ink: &mut Ink, frame: &mut Bitmap, theme: &Theme, m: &Me
         ink.text(frame, right as i32, top as i32, status, m.tiny, theme.foreground);
     }
     let side = h as i32 + m.margin as i32;
-    let title_rect = Rect::new(side, 0, (right as i32 - side).max(0) as u32, h);
+    let inset = side.max(frame.width() as i32 - right as i32);
+    let title_rect = Rect::new(inset, 0, (frame.width() as i32 - 2 * inset).max(0) as u32, h);
     ink.text_centered(frame, title_rect, title, m.title, theme.foreground);
     frame.fill_rect(Rect::new(0, bar.bottom() - 1, frame.width(), 1), theme.mid);
     bar

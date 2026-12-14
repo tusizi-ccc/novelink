@@ -11,9 +11,9 @@ use std::any::Any;
 use kn_platform::{GestureKind, InputEvent, KeyCode};
 use kn_render::{Bitmap, ImageBudget, ImageError, Point, Rect};
 use kn_ui::widgets::{self, ButtonStyle, Ink};
-use kn_ui::{Cx, HitId, Orientation, Page, PageId, RefreshHint, Transition};
+use kn_ui::{Cx, HitId, Page, PageId, Transition};
 
-use crate::Kindlia;
+use crate::Novelink;
 
 const HIT_BACK: HitId = HitId(1);
 const HIT_ZOOM_OUT: HitId = HitId(2);
@@ -123,16 +123,16 @@ impl ImagePage {
         );
     }
 
-    fn set_zoom(&mut self, cx: &mut Cx<Kindlia>, zoom: usize) {
+    fn set_zoom(&mut self, cx: &mut Cx<Novelink>, zoom: usize) {
         let zoom = zoom.min(ZOOMS.len() - 1);
         if zoom != self.zoom {
             self.zoom = zoom;
             self.clamp_center(cx.width, cx.height);
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
         }
     }
 
-    fn pan(&mut self, cx: &mut Cx<Kindlia>, dx: f32, dy: f32) {
+    fn pan(&mut self, cx: &mut Cx<Novelink>, dx: f32, dy: f32) {
         if self.zoom == 0 || self.src.is_none() {
             return;
         }
@@ -142,11 +142,11 @@ impl ImagePage {
         self.center.1 += dy * cx.height as f32 / 2.0 / scale;
         self.clamp_center(cx.width, cx.height);
         if self.center != before {
-            cx.request_redraw(RefreshHint::Ui);
+            cx.request_redraw();
         }
     }
 
-    fn request_original(&mut self, cx: &mut Cx<Kindlia>) {
+    fn request_original(&mut self, cx: &mut Cx<Novelink>) {
         if let Some(original) = self.begin_request() {
             self.request_image(cx, original);
         }
@@ -175,7 +175,7 @@ impl ImagePage {
         Some(true)
     }
 
-    fn request_image(&self, cx: &mut Cx<Kindlia>, original: bool) {
+    fn request_image(&self, cx: &mut Cx<Novelink>, original: bool) {
         let repo = cx.app.repo.clone();
         let url = self.url.clone();
         let budget = self.budget;
@@ -190,17 +190,17 @@ impl ImagePage {
                   })
             }),
         });
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
     }
 
-    fn toolbar_rect(cx: &Cx<Kindlia>) -> Rect {
+    fn toolbar_rect(cx: &Cx<Novelink>) -> Rect {
         let m = cx.app.metrics;
         let pad = m.margin as i32 / 2;
         let h = pad + (m.small * 1.6) as i32 + pad / 2 + m.touch as i32 + pad;
         Rect::new(0, cx.height as i32 - h, cx.width, h as u32)
     }
 
-    fn draw_toolbar(&self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    fn draw_toolbar(&self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         let theme = cx.theme;
         let m = cx.app.metrics;
         let panel = Self::toolbar_rect(cx);
@@ -321,24 +321,20 @@ impl ImagePage {
     }
 }
 
-impl Page<Kindlia> for ImagePage {
+impl Page<Novelink> for ImagePage {
     fn id(&self) -> PageId {
         PageId(59)
     }
 
-    /// 沿用打开它的阅读页的方向 (横屏阅读时预览也是横屏)
-    fn orientation(&self, _app: &Kindlia) -> Option<Orientation> {
-        None
-    }
 
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, returning: bool) {
+    fn enter(&mut self, cx: &mut Cx<Novelink>, returning: bool) {
         if returning || !matches!(self.status, Status::Loading) {
             return;
         }
         self.request_image(cx, false);
     }
 
-    fn on_message(&mut self, cx: &mut Cx<Kindlia>, msg: Box<dyn Any + Send>) {
+    fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
         let Ok(d) = msg.downcast::<Decoded>() else {
             return;
         };
@@ -375,10 +371,10 @@ impl Page<Kindlia> for ImagePage {
                 self.toolbar = true;
             }
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
     }
 
-    fn render(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         'body: {
             let theme = cx.theme;
             let m = cx.app.metrics;
@@ -437,10 +433,11 @@ impl Page<Kindlia> for ImagePage {
         );
     }
 
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, event: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
         if super::tips::input(cx, event, &super::tips::IMAGE) {
             return Transition::None;
         }
+        if super::back_pressed(event) { return Transition::Back; }
         let InputEvent::Gesture(g) = event else {
             return match event {
                 InputEvent::Key {
@@ -475,7 +472,7 @@ impl Page<Kindlia> for ImagePage {
                     None => {
                         if matches!(self.status, Status::Ready) {
                             self.toolbar = !self.toolbar;
-                            cx.request_redraw(RefreshHint::Ui);
+                            cx.request_redraw();
                         }
                     }
                 }

@@ -2,11 +2,11 @@ use super::*;
 use crate::{
     model::{preferred, Novel, NovelKey},
     repository::Loaded,
-    Kindlia,
+    Novelink,
 };
 use kn_platform::InputEvent;
 use kn_render::{Bitmap, Rect};
-use kn_ui::{Cx, Page, PageId, RefreshHint, Transition};
+use kn_ui::{Cx, Page, PageId, Transition};
 use std::any::Any;
 
 struct NovelResult(Result<Loaded<Novel>, String>);
@@ -62,7 +62,7 @@ impl BookPage {
             ..Self::new(key)
         }
     }
-    fn load(&mut self, cx: &mut Cx<Kindlia>, refresh: bool) {
+    fn load(&mut self, cx: &mut Cx<Novelink>, refresh: bool) {
         self.loading = true;
         self.notice = "加载中…".into();
         let repo = cx.app.repo.clone();
@@ -84,9 +84,9 @@ impl BookPage {
                 NovelResult,
             );
         }
-        cx.request_redraw(RefreshHint::Ui);
+        cx.request_redraw();
     }
-    fn open(&self, id: String, cx: &mut Cx<Kindlia>) -> Transition<Kindlia> {
+    fn open(&self, id: String, cx: &mut Cx<Novelink>) -> Transition<Novelink> {
         if self.from_reader {
             cx.app.reader_jump = Some(id);
             Transition::Back
@@ -95,11 +95,11 @@ impl BookPage {
         }
     }
 }
-impl Page<Kindlia> for BookPage {
+impl Page<Novelink> for BookPage {
     fn id(&self) -> PageId {
         PageId(20)
     }
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, _returning: bool) {
+    fn enter(&mut self, cx: &mut Cx<Novelink>, _returning: bool) {
         self.current_chapter = cx.app.repo.store.progress(&self.key).map(|p| p.chapter_id);
         if self.from_reader && cx.app.reader_jump.is_some() {
             self.pending_back = true;
@@ -133,7 +133,7 @@ impl Page<Kindlia> for BookPage {
             p.set_backdrop(bg);
         }
     }
-    fn render(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         if let Some(tags) = &mut self.tags {
             tags.render(cx, frame);
             return;
@@ -352,7 +352,7 @@ impl Page<Kindlia> for BookPage {
             self.catalog && self.from_reader && self.tags.is_none() && self.confirm_remove.is_none(),
         );
     }
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, event: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
         if self.catalog && self.from_reader && tips::input(cx, event, &tips::BOOKMARKS) {
             return Transition::None;
         }
@@ -378,7 +378,7 @@ impl Page<Kindlia> for BookPage {
                 choice::Event::Cancel => self.tags = None,
                 _ => {}
             }
-            cx.request_redraw(RefreshHint::Clean);
+            cx.request_redraw();
             return Transition::None;
         }
         if let Some((path, confirm)) = &mut self.confirm_remove {
@@ -397,7 +397,7 @@ impl Page<Kindlia> for BookPage {
                 choice::Event::Selected(_) | choice::Event::Cancel => self.confirm_remove = None,
                 _ => {}
             }
-            cx.request_redraw(RefreshHint::Clean);
+            cx.request_redraw();
             return Transition::None;
         }
         match if self.catalog {
@@ -409,7 +409,7 @@ impl Page<Kindlia> for BookPage {
                 if self.catalog && !self.from_reader {
                     self.catalog = false;
                     self.page = 0;
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 } else {
                     return Transition::Back;
                 }
@@ -433,7 +433,7 @@ impl Page<Kindlia> for BookPage {
                 self.catalog = !self.catalog;
                 self.located = false;
                 self.page = 0;
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(12) => {
                 if let Some(novel) = &self.novel {
@@ -454,7 +454,7 @@ impl Page<Kindlia> for BookPage {
             Some(72) => {
                 self.toc_reversed = !self.toc_reversed;
                 self.page = 0;
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(13) => self.load(cx, true),
             Some(19) => {
@@ -474,7 +474,7 @@ impl Page<Kindlia> for BookPage {
                         book.keywords.clone(),
                         None,
                     ));
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 }
             }
             Some(14) => {
@@ -507,7 +507,7 @@ impl Page<Kindlia> for BookPage {
                         path,
                         choice::Choice::new("从云收藏移出？", ["取消", "移出"], Some(0)),
                     ));
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                     return Transition::None;
                 }
                 self.refresh_favorite = true;
@@ -553,7 +553,7 @@ impl Page<Kindlia> for BookPage {
             }
             Some(2) => {
                 self.page = self.page.saturating_sub(1);
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(3)
                 if self.page + 1
@@ -563,7 +563,7 @@ impl Page<Kindlia> for BookPage {
                         .map_or(0, |n| n.toc.len().div_ceil(self.rows)) =>
             {
                 self.page += 1;
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
             }
             Some(id) if id >= 200 => {
                 if let Some(novel) = &self.novel {
@@ -582,7 +582,7 @@ impl Page<Kindlia> for BookPage {
         }
         Transition::None
     }
-    fn take_transition(&mut self) -> Transition<Kindlia> {
+    fn take_transition(&mut self) -> Transition<Novelink> {
         if self.pending_back {
             self.pending_back = false;
             Transition::Back
@@ -590,7 +590,7 @@ impl Page<Kindlia> for BookPage {
             Transition::None
         }
     }
-    fn on_message(&mut self, cx: &mut Cx<Kindlia>, msg: Box<dyn Any + Send>) {
+    fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
         let msg = match msg.downcast::<NovelResult>() {
             Ok(result) => {
                 self.loading = false;
@@ -608,7 +608,7 @@ impl Page<Kindlia> for BookPage {
                     }
                     Err(e) => self.notice = e,
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(msg) => msg,
@@ -616,7 +616,7 @@ impl Page<Kindlia> for BookPage {
         let msg = match msg.downcast::<CoverResult>() {
             Ok(result) => {
                 self.cover = result.0.ok();
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(msg) => msg,
@@ -631,7 +631,7 @@ impl Page<Kindlia> for BookPage {
                     }
                     Err(e) => self.notice = e,
                 }
-                cx.request_redraw(RefreshHint::Ui);
+                cx.request_redraw();
                 return;
             }
             Err(msg) => msg,
@@ -646,7 +646,7 @@ impl Page<Kindlia> for BookPage {
                 }
                 Err(e) => {
                     self.notice = e;
-                    cx.request_redraw(RefreshHint::Ui);
+                    cx.request_redraw();
                 }
             }
         }

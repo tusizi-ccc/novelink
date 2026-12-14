@@ -7,7 +7,7 @@ use kn_ui::{Cx, HitId, Page, PageId, Transition};
 
 use crate::stats::{self, duration_text, Stats};
 
-use crate::Kindlia;
+use crate::Novelink;
 
 const HIT_BACK: HitId = HitId(1);
 const CHART_DAYS: i64 = 14;
@@ -24,21 +24,21 @@ fn day_back(now: i64, back: i64) -> (String, u32) {
     (stats::day_key(t), stats::local_date(t).2)
 }
 
-impl Page<Kindlia> for StatsPage {
+impl Page<Novelink> for StatsPage {
     fn id(&self) -> PageId {
         PageId(136)
     }
 
-    fn enter(&mut self, cx: &mut Cx<Kindlia>, _returning: bool) {
+    fn enter(&mut self, cx: &mut Cx<Novelink>, _returning: bool) {
         self.stats = stats::snapshot(&cx.app.repo.store);
     }
 
-    fn render(&mut self, cx: &mut Cx<Kindlia>, frame: &mut Bitmap) {
+    fn render(&mut self, cx: &mut Cx<Novelink>, frame: &mut Bitmap) {
         let theme = cx.theme;
         let m = cx.app.metrics;
         let chain = cx.app.ui_fonts.clone();
         let mut ink = Ink { fonts: &*cx.fonts, glyphs: &mut *cx.glyphs, chain: &chain };
-        let bar = widgets::header(&mut ink, frame, &theme, &m, "阅读统计", &super::status_text(), true, false);
+        let bar = widgets::header(&mut ink, frame, &theme, &m, "阅读统计", "", true, false);
         cx.hits.add(HIT_BACK, Rect::new(0, 0, bar.h, bar.h));
         let side = m.margin as i32;
         let inner_w = cx.width as i32 - 2 * side;
@@ -126,7 +126,8 @@ impl Page<Kindlia> for StatsPage {
         }
     }
 
-    fn on_input(&mut self, cx: &mut Cx<Kindlia>, event: &InputEvent) -> Transition<Kindlia> {
+    fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
+        if super::back_pressed(event) { return Transition::Back; }
         let InputEvent::Gesture(g) = event else { return Transition::None };
         match (g.kind, cx.hits.at(Point { x: g.start.0, y: g.start.1 })) {
             (GestureKind::Tap, Some(HIT_BACK)) | (GestureKind::SwipeRight, _) => Transition::Back,

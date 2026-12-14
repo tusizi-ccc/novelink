@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 只用框架权限；数据全部落在 filesDir，不申请存储权限。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- 有意不写 android:configChanges：旋转/分屏让系统重建 Activity，
+         Rust 侧处理尺寸，Kotlin 侧保证 nativeInit 幂等、只在像素尺寸变化时调 nativeSize。
+         系统返回沿用 KeyEvent 和 onBackPressed，与原生页面栈同步。 -->
+    <application
+        android:enableOnBackInvokedCallback="false"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="Novelink"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Novelink">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.Novelink"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

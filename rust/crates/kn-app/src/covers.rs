@@ -127,7 +127,7 @@ pub fn for_book(repo: &Repository, key: &NovelKey, size: (u32, u32)) -> Result<B
 
 /// Metadata lookup and original-byte download are separated from local image decoding.
 pub fn spawn<M: std::any::Any + Send>(
-    cx: &kn_ui::Cx<crate::Kindlia>,
+    cx: &kn_ui::Cx<crate::Novelink>,
     key: NovelKey,
     size: (u32, u32),
     finish: impl FnOnce(Metadata, Result<Bitmap, String>) -> M + Send + 'static,
@@ -140,7 +140,7 @@ pub fn spawn<M: std::any::Any + Send>(
     worker.spawn_on(kn_ui::Lane::Local, true, move || {
         let meta = metadata(&repo, &key, false);
         let decode =
-            move |meta: Metadata, spawner: kn_ui::Spawner<crate::Kindlia>, repo: Repository| {
+            move |meta: Metadata, spawner: kn_ui::Spawner<crate::Novelink>, repo: Repository| {
                 let url = meta.cover.clone();
                 if url.is_empty() || url == DEFAULT_URL {
                     spawner.spawn_on(kn_ui::Lane::Local, true, move || {

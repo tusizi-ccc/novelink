@@ -1,8 +1,11 @@
 //! 后台任务: 固定大小线程池, 结果 (任意 Send 消息 `T`) 回投 UI 线程。
 //!
 //! `Tasks::spawn(work)`: work 在工作线程执行并返回 `T`; UI 线程用 `drain()` 取回。
-//! 四条队列 (`Lane`): 前台网络、本地解析/解码、图片网络、后台预加载/更新；图片和后台网络不占前台队列。
-//! 投递后通过 `Waker` 写唤醒 fd 打断 poll。运行时用 `T = Delivery` 把结果路由到发起任务的页面实例。
+//! 四条队列 (`Lane`): 前台网络、本地解析、图片网络、后台预加载；图片与后台网络
+//! 不占用前台队列。投递后通过 `Waker` 打断主循环的等待。
+//!
+//! 与 Kindle 版的区别: `Waker` 不再写 eventfd（没有 fd 可 poll），
+//! Android 上直接唤醒事件总线的条件变量（`kn_platform::wake`）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -10,91 +13,40 @@ use std::thread;
 
 type Job<T> = Box<dyn FnOnce() -> Option<T> + Send + 'static>;
 
-/// 跨线程唤醒主循环 (Linux: eventfd; 其它平台: 无操作, 主循环靠超时轮询)。
-#[derive(Clone)]
-pub struct Waker {
-    #[cfg(target_os = "linux")]
-    fd: Arc<OwnedEventFd>,
-}
-
-#[cfg(target_os = "linux")]
-struct OwnedEventFd(libc::c_int);
-
-#[cfg(target_os = "linux")]
-impl Drop for OwnedEventFd {
-    fn drop(&mut self) {
-        unsafe {
-            libc::close(self.0);
-        }
-    }
-}
+/// 跨线程唤醒主循环。
+#[derive(Clone, Copy, Default)]
+pub struct Waker;
 
 impl Waker {
     pub fn new() -> std::io::Result<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-            if fd < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(Waker { fd: Arc::new(OwnedEventFd(fd)) })
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            Ok(Waker {})
-        }
+        Ok(Waker)
     }
 
     pub fn wake(&self) {
-        #[cfg(target_os = "linux")]
-        unsafe {
-            let one: u64 = 1;
-            // 计数溢出/EAGAIN 说明已有未处理的唤醒, 忽略即可
-            libc::write(self.fd.0, &one as *const u64 as *const libc::c_void, 8);
-        }
+        kn_platform::wake();
     }
 
-    /// 主循环 poll 的读端。
-    #[cfg(unix)]
-    pub fn fd(&self) -> std::os::fd::RawFd {
-        #[cfg(target_os = "linux")]
-        {
-            self.fd.0
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            -1
-        }
-    }
-
-    /// 清空唤醒计数。
-    pub fn drain(&self) {
-        #[cfg(target_os = "linux")]
-        unsafe {
-            let mut value: u64 = 0;
-            libc::read(self.fd.0, &mut value as *mut u64 as *mut libc::c_void, 8);
-        }
-    }
+    /// 兼容旧调用点: 事件总线不需要"排空"计数。
+    pub fn drain(&self) {}
 }
 
 /// 任务走哪条队列。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
-    /// 可能卡在网络上的任务 (默认): 一次 hub 调用在网络不好时能占住线程好几分钟
+    /// 可能卡在网络上的任务 (默认)
     Net,
-    /// 纯本地的解析 / 解码 / 排版 / 读写缓存: 单独的线程, 不被卡住的网络任务挡住
+    /// 纯本地的解析 / 解码 / 排版 / 读写缓存: 单独线程, 不被网络任务卡住
     Local,
-    /// 图片下载，避免封面/插图占满前台 API 线程。
+    /// 图片下载, 避免占满前台 API 线程
     Media,
-    /// 章节预加载、更新检查等非交互任务。
+    /// 章节预加载、更新检查等非交互任务
     Background,
 }
 
-/// 工作线程栈大小。章节 HTML 嵌套很深时解析 / 分块是递归的, 512 KB 曾被撑爆 (P0-1)。
-/// Linux 线程栈按需映射, 实际占用 (RSS) 只随用到的深度增长; 32 位进程里 4 条线程共保留 16 MB 虚拟地址, 可以接受。
+/// 工作线程栈大小。章节 HTML 嵌套很深时解析是递归的，512 KB 会被撑爆。
 const WORKER_STACK: usize = 4 * 1024 * 1024;
 
-/// 可克隆、可跨线程的任务提交端 (任务里也能接着提交下一步, 例如读缓存未命中再下载)。
+/// 可克隆、可跨线程的任务提交端。
 pub struct Submitter<T> {
     net: mpsc::Sender<Job<T>>,
     local: mpsc::Sender<Job<T>>,
@@ -105,12 +57,18 @@ pub struct Submitter<T> {
 
 impl<T> Clone for Submitter<T> {
     fn clone(&self) -> Self {
-        Submitter { net: self.net.clone(), local: self.local.clone(), media: self.media.clone(), background: self.background.clone(), pending: Arc::clone(&self.pending) }
+        Submitter {
+            net: self.net.clone(),
+            local: self.local.clone(),
+            media: self.media.clone(),
+            background: self.background.clone(),
+            pending: Arc::clone(&self.pending),
+        }
     }
 }
 
 impl<T: Send + 'static> Submitter<T> {
-    /// 提交到 `lane`; `work` 返回 None 表示跳过 (没有结果要送回)。
+    /// 提交到 `lane`; `work` 返回 None 表示跳过（没有结果要回投）。
     pub fn submit<F>(&self, lane: Lane, work: F)
     where
         F: FnOnce() -> Option<T> + Send + 'static,
@@ -134,7 +92,7 @@ pub struct Tasks<T> {
     results_rx: mpsc::Receiver<T>,
     waker: Waker,
     workers: Vec<thread::JoinHandle<()>>,
-    /// 已提交但结果尚未送达 (或已跳过) 的任务数
+    /// 已提交但结果尚未送达（或已跳过）的任务数
     pending: Arc<AtomicUsize>,
 }
 
@@ -144,7 +102,7 @@ impl<T: Send + 'static> Tasks<T> {
         Self::with_lanes(workers, 1, waker)
     }
 
-    /// 网络队列 `net` 个线程, 本地队列 `local` 个线程 (各至少 1 个)。
+    /// 网络队列 `net` 个线程, 本地队列 `local` 个线程（各至少 1 个）。
     pub fn with_lanes(net: usize, local: usize, waker: Waker) -> Self {
         let (results_tx, results_rx) = mpsc::channel::<T>();
         let pending = Arc::new(AtomicUsize::new(0));
@@ -155,7 +113,6 @@ impl<T: Send + 'static> Tasks<T> {
             for index in 0..count.max(1) {
                 let jobs_rx = Arc::clone(&jobs_rx);
                 let results_tx = results_tx.clone();
-                let waker = waker.clone();
                 let pending = Arc::clone(&pending);
                 let handle = thread::Builder::new()
                     .name(format!("kn-{name}-{index}"))
@@ -174,7 +131,7 @@ impl<T: Send + 'static> Tasks<T> {
         Tasks { submitter: Some(submitter), results_tx, results_rx, waker, workers, pending }
     }
 
-    /// 提交后台工作 (网络队列); 返回值会经 `drain()` 交回 UI 线程。
+    /// 提交后台工作（网络队列）；返回值会经 `drain()` 交回 UI 线程。
     pub fn spawn<F>(&self, work: F)
     where
         F: FnOnce() -> T + Send + 'static,
@@ -192,22 +149,22 @@ impl<T: Send + 'static> Tasks<T> {
         }
     }
 
-    /// 提交端 (给任务里继续提交用)。线程池已关闭时为 None。
+    /// 提交端（给任务里继续提交用）。线程池已关闭时是 None。
     pub fn submitter(&self) -> Option<Submitter<T>> {
         self.submitter.clone()
     }
 
-    /// 没有在途任务 (测试/预览用)。
+    /// 没有在途任务（测试/预览用）。
     pub fn idle(&self) -> bool {
         self.pending.load(Ordering::SeqCst) == 0
     }
 
-    /// 可从任意线程直接投递消息 (例如网络线程)。
+    /// 可从任意线程直接投递消息（例如网络线程）。
     pub fn poster(&self) -> Poster<T> {
-        Poster { tx: self.results_tx.clone(), waker: self.waker.clone() }
+        Poster { tx: self.results_tx.clone(), waker: self.waker }
     }
 
-    /// 取出所有已完成的结果 (UI 线程调用)。
+    /// 取出所有已完成的结果（UI 线程调用）。
     pub fn drain(&self) -> Vec<T> {
         self.results_rx.try_iter().collect()
     }
@@ -225,9 +182,8 @@ fn worker_loop<T>(jobs_rx: &Mutex<mpsc::Receiver<Job<T>>>, results_tx: &mpsc::Se
                 Err(_) => return,
             }
         };
-        // 单个任务 panic 不应拖垮线程池 (release 为 panic=abort, 这里主要保护测试/调试构建)
+        // 单个任务 panic 不应拖垮线程池
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-        // 跳过的任务 (None) 与 panic 都没有结果要送
         let sent = match result {
             Ok(Some(result)) => Some(results_tx.send(result).is_ok()),
             Ok(None) | Err(_) => None,
@@ -243,10 +199,8 @@ fn worker_loop<T>(jobs_rx: &Mutex<mpsc::Receiver<Job<T>>>, results_tx: &mpsc::Se
 
 impl<T> Drop for Tasks<T> {
     fn drop(&mut self) {
-        // 关闭任务通道, 空闲的工作线程在 recv 失败后退出 (任务里留着的 Submitter 会让通道多活一会儿, 不要紧)。
-        // 不 join: 正在跑的任务可能卡在网络读
-        // (每次读最多 30 s, 下载封面时可能连着好几次), 退出时等它会让程序迟迟不退,
-        // 而启动脚本要等程序退出才恢复框架 —— 屏幕就一直停在 KinNovel 上。进程退出时线程随之结束。
+        // 关闭任务通道, 空闲工作线程在 recv 失败后退出。
+        // 不 join: 正在跑的任务可能卡在网络读上（每次读最多 30 s）。
         self.submitter.take();
         self.workers.clear();
     }
@@ -260,7 +214,7 @@ pub struct Poster<T> {
 
 impl<T> Clone for Poster<T> {
     fn clone(&self) -> Self {
-        Poster { tx: self.tx.clone(), waker: self.waker.clone() }
+        Poster { tx: self.tx.clone(), waker: self.waker }
     }
 }
 
@@ -315,25 +269,10 @@ mod tests {
     }
 
     #[test]
-    fn dropping_the_pool_does_not_wait_for_a_running_job() {
-        let tasks: Tasks<u32> = Tasks::new(2, Waker::new().unwrap());
-        // 模拟卡在网络读上的任务
-        tasks.spawn(|| {
-            thread::sleep(Duration::from_secs(5));
-            1
-        });
-        thread::sleep(Duration::from_millis(50));
-        let started = Instant::now();
-        drop(tasks);
-        assert!(started.elapsed() < Duration::from_secs(1), "drop waited {:?}", started.elapsed());
-    }
-
-    #[test]
     fn stuck_net_jobs_do_not_block_local_jobs() {
         let tasks: Tasks<u32> = Tasks::with_lanes(2, 1, Waker::new().unwrap());
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let release_rx = Arc::new(Mutex::new(release_rx));
-        // 两个网络线程都卡住, 再排一个网络任务
         for i in 0..3u32 {
             let rx = Arc::clone(&release_rx);
             tasks.spawn(move || {
@@ -369,7 +308,6 @@ mod tests {
     fn submitter_can_chain_from_a_job() {
         let tasks: Tasks<u32> = Tasks::new(1, Waker::new().unwrap());
         let next = tasks.submitter().unwrap();
-        // 本地任务 "缓存未命中" → 接着交给网络队列
         tasks.submit(Lane::Local, move || {
             next.submit(Lane::Net, || Some(2));
             Some(1)
