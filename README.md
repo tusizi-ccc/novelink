@@ -121,6 +121,19 @@ Android 包名为 `cc.novelia.novelink`，入口为 `MainActivity`。版本号�
 
 </details>
 
+## 贡献者
+
+[**tusizi-ccc**](https://github.com/tusizi-ccc) 维护 Novelink，确定安卓墨水屏版的功能取舍，提供测试设备并反馈实际阅读中的问题。阅读引擎和排版基础来自 [**mmnnwjw**](https://github.com/mmnnwjw) 的 Kindlia 与 KinNovel。
+
+开发过程中使用了两款 AI 编程助手。
+
+| AI 编程助手 | 参与的工作 |
+| --- | --- |
+| **DeepSeek** | 协助早期 Android 移植和 Novelink 首个测试版的开发 |
+| **OpenAI Codex** | 协助精简设备控制、修复排版和搜索分页，在墨水屏与手机上回归测试，并整理文档和发布版本 |
+
+[查看贡献说明与项目致谢](CREDITS.md)
+
 ## 项目来源与许可
 
 Novelink 从 [mmnnwjw/Kindlia](https://github.com/mmnnwjw/Kindlia) 的 Android 移植版继续开发。Kindlia 复用了同一作者的 [KinNovel](https://github.com/mmnnwjw/KinNovel)。感谢 **mmnnwjw** 开源阅读引擎、排版、渲染和网络实现，也感谢 [Novelia](https://novelia.cc) 提供在线服务。
