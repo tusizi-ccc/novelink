@@ -2,8 +2,6 @@
 
 **在安卓墨水屏上读 [Novelia](https://novelia.cc) 的 Web 小说和文库轻小说。**
 
-Novelink 把找书和读书都做成了翻页操作。点一次「下一页」就能换一整页书目。打开正文后，点屏幕两侧或按实体键翻页。遇到整页插图，手指仍然可以落在同一个位置。
-
 **[下载 beta0.0.3 APK](https://github.com/tusizi-ccc/novelink/releases/download/beta0.0.3/Novelink-beta0.0.3.apk)**　·　[版本记录](https://github.com/tusizi-ccc/novelink/releases)　·　[项目致谢](CREDITS.md)
 
 Android 7.0 及以上　·　ARM64 / x86_64　·　约 18 MiB　·　GPL-3.0-or-later
