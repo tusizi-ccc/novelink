@@ -1,4 +1,4 @@
-// libwebp 解码到亮度平面 (设备构建用, 见 build.rs / src/image.rs)。
+// libwebp 解码到亮度或 RGBA 平面 (Linux 构建用, 见 build.rs / src/image.rs)。
 // 在 C 里组装 WebPDecoderConfig, Rust 侧只需要这一个函数, 不必镜像 libwebp 的结构体布局。
 #include <stdint.h>
 #include <stdlib.h>
@@ -6,11 +6,11 @@
 
 #include "src/webp/decode.h"
 
-// 解码 WebP (有损或无损) 的 Y 平面 (BT.601 有限范围 16..235, 调用方再展开)。
+// 解码 WebP (有损或无损) 的 RGBA 或 Y 平面 (BT.601 有限范围 16..235, 调用方再展开)。
 // tw/th > 0 且图片更大时, 用 libwebp 自带的缩放器直接解码到等比放进 tw x th 的尺寸。
-// 成功返回 malloc 的 w*h 字节 (行距 = w), 由 kn_webp_free 释放; 失败返回 NULL,
+// 成功返回 malloc 的 紧凑像素缓冲, 由 kn_webp_free 释放; 失败返回 NULL,
 // *status 为 VP8StatusCode, 或 -1 = 像素数超过 max_pixels / 解码缓冲超过 max_bytes, -2 = 内存不足。
-uint8_t* kn_webp_decode_luma(const uint8_t* data, size_t size, int tw, int th, uint64_t max_pixels, uint64_t max_bytes, int* ow, int* oh,
+uint8_t* kn_webp_decode(const uint8_t* data, size_t size, int tw, int th, int color, uint64_t max_pixels, uint64_t max_bytes, int* ow, int* oh,
                              int* status) {
     WebPDecoderConfig config;
     *status = 0;
@@ -50,22 +50,28 @@ uint8_t* kn_webp_decode_luma(const uint8_t* data, size_t size, int tw, int th, u
         w = config.options.scaled_width;
         h = config.options.scaled_height;
     }
-    config.output.colorspace = MODE_YUV;
+    size_t stride = (size_t)w * (color ? 4 : 1);
+    if ((uint64_t)stride * h > max_bytes) {
+        *status = -1;
+        return NULL;
+    }
+    config.output.colorspace = color ? MODE_RGBA : MODE_YUV;
     st = WebPDecode(data, size, &config);
     if (st != VP8_STATUS_OK) {
         WebPFreeDecBuffer(&config.output);
         *status = st;
         return NULL;
     }
-    uint8_t* out = (uint8_t*)malloc((size_t)w * (size_t)h);
+    uint8_t* out = (uint8_t*)malloc(stride * h);
     if (out == NULL) {
         WebPFreeDecBuffer(&config.output);
         *status = -2;
         return NULL;
     }
-    const WebPYUVABuffer* buf = &config.output.u.YUVA;
+    const uint8_t* src = color ? config.output.u.RGBA.rgba : config.output.u.YUVA.y;
+    int pitch = color ? config.output.u.RGBA.stride : config.output.u.YUVA.y_stride;
     for (int y = 0; y < h; ++y) {
-        memcpy(out + (size_t)y * w, buf->y + (size_t)y * buf->y_stride, (size_t)w);
+        memcpy(out + (size_t)y * stride, src + (size_t)y * pitch, stride);
     }
     WebPFreeDecBuffer(&config.output);
     *ow = w;

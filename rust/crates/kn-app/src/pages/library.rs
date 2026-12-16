@@ -202,11 +202,7 @@ impl LibraryPage {
             .to_owned()
     }
     pub(super) fn active_tip(&self) -> Option<(&'static tips::Tip, bool)> {
-        if self.editing {
-            Some((&tips::KEYBOARD, true))
-        } else if self.discover {
-            Some((&tips::SEARCH, self.picker.is_none() && !self.loading))
-        } else if !self.history && !self.local {
+        if !self.editing && !self.discover && !self.history && !self.local {
             Some((&tips::SHELF, self.picker.is_none() && !self.loading))
         } else {
             None

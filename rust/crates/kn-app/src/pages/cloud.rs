@@ -24,6 +24,59 @@ const WENKU_LEVELS: [&str; 7] = [
     "R18女性向",
 ];
 
+// 文库请求与绘制共享同一个版面。标题留两行，封面按 2:3 等比放入。
+#[derive(Clone, Copy)]
+struct CoverGrid {
+    cols: u32,
+    rows: u32,
+    left: u32,
+    top: u32,
+    gap: u32,
+    width: u32,
+    height: u32,
+    cover_w: u32,
+    line: u32,
+}
+
+fn anchored_page(page: usize, old_size: usize, new_size: usize) -> usize {
+    page.saturating_mul(old_size) / new_size.max(1)
+}
+
+impl CoverGrid {
+    fn new(m: &widgets::Metrics, width: u32, top: u32, available: u32) -> Self {
+        let cols = match width {
+            0..=779 => 2,
+            780..=1399 => 3,
+            _ => (width / 350).min(8),
+        };
+        let gap = m.section_gap();
+        let line = (m.small * 1.25).ceil() as u32;
+        let cell = width.saturating_sub(2 * m.margin + (cols - 1) * gap) / cols;
+        let natural = cell * 3 / 2 + 2 * line + gap * 2;
+        let rows = ((available + gap + natural / 2) / natural).clamp(1, 32 / cols);
+        let height = available.saturating_sub(gap * (rows - 1)) / rows;
+        // 一屏解码后的封面合计不超过 7 MiB，给缓存中的占位与其他条目留空间。
+        let budget_w = (7.0 * 1024.0 * 1024.0 / (6 * rows * cols) as f32).sqrt() as u32;
+        let cover_w = cell.min(height.saturating_sub(2 * line + gap) * 2 / 3).min(budget_w);
+        Self { cols, rows, left: m.margin, top, gap, width: cell, height, cover_w, line }
+    }
+
+    fn capacity(self) -> usize {
+        (self.cols * self.rows) as usize
+    }
+
+    fn cell(self, index: usize) -> (Rect, Rect) {
+        let i = index as u32;
+        let x = self.left + (i % self.cols) * (self.width + self.gap);
+        let y = self.top + (i / self.cols) * (self.height + self.gap);
+        let h = self.cover_w * 3 / 2;
+        let padding = self.height.saturating_sub(h + self.gap + self.line * 2) / 2;
+        let slot = Rect::new((x + (self.width - self.cover_w) / 2) as i32,
+                             (y + padding) as i32, self.cover_w, h);
+        (Rect::new(x as i32, y as i32, self.width, self.height), slot)
+    }
+}
+
 #[derive(Clone)]
 pub enum Mode {
     Wenku(String, u8),
@@ -79,6 +132,7 @@ pub struct CloudPage {
     page: usize,
     pages: usize,
     rows: usize,
+    grid: bool,
     // 系统键盘异步收起，提交或返回时 cx.height 可能仍是被键盘压缩后的高度。
     list_height: u32,
     loading: bool,
@@ -189,6 +243,7 @@ impl CloudPage {
             page: 0,
             pages: 1,
             rows: 6,
+            grid: false,
             list_height: 0,
             loading: false,
             generation: 0,
@@ -213,15 +268,6 @@ impl CloudPage {
             covers: Default::default(),
         }
     }
-    fn active_tip(&self) -> Option<(&'static tips::Tip, bool)> {
-        if self.editing {
-            Some((&tips::KEYBOARD, true))
-        } else if matches!(self.mode, Mode::Wenku(..)) {
-            Some((&tips::SEARCH, self.choice.is_none() && !self.loading))
-        } else {
-            None
-        }
-    }
     fn name(&self) -> &str {
         match self.mode {
             Mode::Wenku(..) => "文库小说",
@@ -243,7 +289,7 @@ impl CloudPage {
             Mode::Comments(..) => "书籍评论",
         }
     }
-    fn discover_rows(&self, cx: &Cx<Novelink>) -> usize {
+    fn wenku_layout(&self, cx: &Cx<Novelink>) -> (usize, Option<CoverGrid>) {
         let m = cx.app.metrics;
         let gap = m.section_gap();
         let controls = if self.searching {
@@ -252,8 +298,24 @@ impl CloudPage {
             m.discover_controls_h()
         };
         let bottom = if self.tab().is_some() { m.tab_bar_h() } else { 0 };
-        let reserved = m.header_h() + controls + m.pager_h() + bottom;
-        (self.list_height.saturating_sub(reserved) / m.row_h_cover()).max(1) as usize
+        let top = m.header_h() + controls;
+        let available = self.list_height.saturating_sub(top + m.pager_h() + bottom);
+        if self.grid {
+            let grid = CoverGrid::new(&m, cx.width, top, available);
+            if grid.cover_w > 0 {
+                return (grid.capacity(), Some(grid));
+            }
+        }
+        ((available / m.row_h_cover()).max(1) as usize, None)
+    }
+
+    fn reflow_wenku(&mut self, cx: &mut Cx<Novelink>) {
+        let rows = self.wenku_layout(cx).0;
+        if rows != self.rows {
+            self.page = anchored_page(self.page, self.rows, rows);
+            self.loading = false;
+            self.load(cx);
+        }
     }
 
     fn load(&mut self, cx: &mut Cx<Novelink>) {
@@ -264,7 +326,7 @@ impl CloudPage {
             return;
         }
         if matches!(self.mode, Mode::Wenku(..)) {
-            self.rows = self.discover_rows(cx);
+            self.rows = self.wenku_layout(cx).0;
         }
         if matches!(self.mode, Mode::History) && !cx.app.repo.api.signed_in() {
             self.loading = false;
@@ -391,13 +453,16 @@ impl CloudPage {
         let text = self.editor.text();
         self.editor.finish();
         self.editing = false;
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && !matches!(self.mode, Mode::Wenku(..)) {
             cx.request_redraw();
             return;
         }
         match &self.mode.clone() {
             Mode::Wenku(_, level) => {
-                cx.app.repo.store.push_search_history(&text);
+                if !text.trim().is_empty() {
+                    cx.app.repo.store.push_search_history(&text);
+                }
+                self.loading = false;
                 self.mode = Mode::Wenku(text, *level);
                 self.page = 0;
                 self.load(cx);
@@ -447,6 +512,13 @@ impl Page<Novelink> for CloudPage {
     }
     fn enter(&mut self, cx: &mut Cx<Novelink>, _: bool) {
         self.list_height = cx.height;
+        if matches!(self.mode, Mode::Wenku(..)) {
+            let rows = self.wenku_layout(cx).0;
+            self.page = anchored_page(self.page, self.rows, rows);
+            self.loading = false;
+            self.load(cx);
+            return;
+        }
         let m = cx.app.metrics;
         let gap = m.section_gap();
         let controls = match self.mode {
@@ -457,13 +529,6 @@ impl Page<Novelink> for CloudPage {
                     gap + m.touch + gap
                 } else {
                     gap
-                }
-            }
-            Mode::Wenku(..) => {
-                if self.searching {
-                    gap + m.touch + gap
-                } else {
-                    m.discover_controls_h()
                 }
             }
             _ => gap + m.touch * 2 + gap,
@@ -482,15 +547,9 @@ impl Page<Novelink> for CloudPage {
         self.load(cx);
     }
     fn on_resize(&mut self, cx: &mut Cx<Novelink>) {
-        if self.editing || !(matches!(self.mode, Mode::Wenku(..))) {
-            return;
-        }
-        self.list_height = cx.height;
-        let rows = self.discover_rows(cx);
-        if rows != self.rows {
-            self.page = self.page.saturating_mul(self.rows) / rows;
-            self.loading = false;
-            self.load(cx);
+        if !self.editing && matches!(self.mode, Mode::Wenku(..)) {
+            self.list_height = cx.height;
+            self.reflow_wenku(cx);
         }
     }
 
@@ -617,5 +676,48 @@ impl Page<Novelink> for CloudPage {
     }
     fn take_transition(&mut self) -> Transition<Novelink> {
         self.pending.take().unwrap_or(Transition::None)
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn discover_controls_share_edges_and_height() {
+        for (w, h) in [(600, 800), (1072, 1448), (1220, 2712), (2400, 1080)] {
+            let m = widgets::Metrics::for_screen(w, h);
+            let [search, left, right] = discover_rects(w, &m, 133);
+            assert_eq!(left.w, right.w);
+            assert_eq!(right.right(), (w - m.margin) as i32);
+            assert_eq!(left.x - search.right(), right.x - left.right());
+            for rect in [search, left, right] {
+                assert_eq!((rect.y, rect.h), (133, m.touch));
+            }
+        }
+    }
+
+    #[test]
+    fn grid_fits_complete_cells_and_retains_first_book() {
+        for (width, height, cols) in [(600, 800, 2), (1072, 1448, 3), (1220, 2712, 3), (2400, 1080, 6)] {
+            let m = widgets::Metrics::for_screen(width, height);
+            let top = m.header_h() + m.discover_controls_h();
+            let available = height - top - m.tab_bar_h() - m.pager_h();
+            let grid = CoverGrid::new(&m, width, top, available);
+            assert_eq!(grid.cols, cols);
+            assert!(grid.cover_w > 0);
+            for i in 0..grid.capacity() {
+                let (cell, cover) = grid.cell(i);
+                assert_eq!(cell.intersect(&cover), Some(cover));
+                assert!(cell.right() <= (width - m.margin) as i32);
+                assert!(cell.bottom() <= (top + available) as i32);
+                assert!(cover.bottom() + (grid.gap + 2 * grid.line) as i32 <= cell.bottom());
+            }
+            for old in 1..=12 {
+                let next = grid.capacity();
+                let start = anchored_page(7, old, next) * next;
+                assert!((start..start + next).contains(&(7 * old)));
+            }
+        }
     }
 }

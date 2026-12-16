@@ -377,7 +377,6 @@ impl Page<Novelink> for LoginPage {
                 theme.muted,
             );
         }
-        super::tips::show(cx, frame, &super::tips::KEYBOARD, self.focus.is_some());
     }
 
     fn leave(&mut self, _: &mut Cx<Novelink>) {
@@ -411,9 +410,6 @@ impl Page<Novelink> for LoginPage {
     }
 
     fn on_input(&mut self, cx: &mut Cx<Novelink>, event: &InputEvent) -> Transition<Novelink> {
-        if super::tips::input(cx, event, &super::tips::KEYBOARD) {
-            return Transition::None;
-        }
         if super::back_pressed(event) {
             if self.focus.is_some() {
                 self.focus(cx, None);

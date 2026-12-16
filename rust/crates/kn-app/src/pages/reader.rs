@@ -1518,25 +1518,30 @@ impl ReaderPage {
         self.paint_content(cx, &mut bitmap, index);
         self.page_bitmaps.push((index, bitmap));
         let current = self.index;
-        self.page_bitmaps.retain(|(i, _)| i.abs_diff(current) <= 1);
+        self.page_bitmaps.retain(|(i, page)| {
+            *i == current || (i.abs_diff(current) == 1 && !page.is_color())
+        });
     }
     fn images(&mut self, cx: &mut Cx<Novelink>) {
         let mut todo = Vec::new();
-        for page in [
-            Some(self.index),
-            self.index.checked_add(1),
-            self.index.checked_sub(1),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(|i| self.pages.get(i))
+        // 先保留当前页，再按解码后的最坏字节数限制邻页预取。
+        let mut remaining = 16usize * 1024 * 1024;
+        let mut keep = std::collections::HashSet::new();
+        for index in [Some(self.index), self.index.checked_add(1), self.index.checked_sub(1)]
+            .into_iter().flatten()
         {
+            let Some(page) = self.pages.get(index) else { continue };
             for item in page {
                 if let PageItem::Image {
                     url, width, height, ..
                 } = item
                 {
                     let key = format!("{url}|{width}x{height}");
+                    let cost = (*width as usize).saturating_mul(*height as usize).saturating_mul(4);
+                    if (index != self.index && cost > remaining) || !keep.insert(key.clone()) {
+                        continue;
+                    }
+                    remaining = remaining.saturating_sub(cost);
                     if !self.images.contains_key(&key)
                         || matches!(self.images.get(&key), Some(ImageSlot::Failed(at)) if at.elapsed() >= crate::images::RETRY_AFTER)
                     {
@@ -1552,24 +1557,6 @@ impl ReaderPage {
                 ImageResult(generation, key, r)
             });
         }
-        // 仅保留当前和相邻页图像，磁盘原图缓存不受影响。
-        let keep: std::collections::HashSet<String> = self
-            .pages
-            .iter()
-            .skip(self.index.saturating_sub(1))
-            .take(4)
-            .flatten()
-            .filter_map(|item| {
-                if let PageItem::Image {
-                    url, width, height, ..
-                } = item
-                {
-                    Some(format!("{url}|{width}x{height}"))
-                } else {
-                    None
-                }
-            })
-            .collect();
         self.images.retain(|key, _| keep.contains(key));
     }
 }
@@ -1671,38 +1658,7 @@ impl Page<Novelink> for ReaderPage {
             self.paint_content(cx, frame, self.index);
         }
         if let Some(items) = self.pages.get(self.index) {
-            for (position, item) in items.iter().enumerate() {
-                if let PageItem::Image {
-                    url,
-                    x,
-                    y,
-                    width,
-                    height,
-                    ..
-                } = item
-                {
-                    let area = Rect::new(
-                        *x as i32,
-                        *y as i32 + content_top as i32,
-                        *width as u32,
-                        *height as u32,
-                    );
-                    if let Some(ImageSlot::Ready(image)) =
-                        self.images.get(&format!("{url}|{width}x{height}"))
-                    {
-                        let visible = Rect::new(
-                            0,
-                            content_top as i32,
-                            cx.width,
-                            cx.height.saturating_sub(content_top),
-                        );
-                        if let Some(actual) = image_rect(image, area).intersect(&visible) {
-                            cx.hits
-                                .add(HitId(800_000 + position as u32), actual)
-                                .no_feedback();
-                        }
-                    }
-                }
+            for item in items {
                 if let PageItem::Note {
                     index,
                     x,
@@ -1818,6 +1774,12 @@ impl Page<Novelink> for ReaderPage {
         .into_iter()
         .flatten()
         {
+            // 插图已有解码缓存，不再预绘相邻插图页的整屏副本。
+            if index != self.index && self.pages.get(index).is_some_and(|page| {
+                page.iter().any(|item| matches!(item, PageItem::Image { .. }))
+            }) {
+                continue;
+            }
             if index < self.pages.len() && !self.page_bitmaps.iter().any(|(i, _)| *i == index) {
                 self.cache_page(cx, index);
                 return true;
@@ -2042,24 +2004,6 @@ impl Page<Novelink> for ReaderPage {
             }
             cx.request_redraw();
             return Transition::None;
-        }
-        if let Some(id) = hit(cx, event).filter(|id| *id >= 800_000) {
-            // A tap must both begin and end on this rendered image; crossing
-            // the letterbox boundary while releasing must not open a preview.
-            if !matches!(event, InputEvent::Gesture(g) if cx.hits.at(kn_render::Point { x: g.end.0, y: g.end.1 }) == Some(HitId(id)))
-            {
-                return Transition::None;
-            }
-            if let Some(PageItem::Image { url, height, .. }) = self
-                .pages
-                .get(self.index)
-                .and_then(|p| p.get((id - 800_000) as usize))
-            {
-                return Transition::Push(Box::new(super::image::ImagePage::new(
-                    url.clone(),
-                    *height as u32,
-                )));
-            }
         }
         if let Some(id) = hit(cx, event).filter(|id| *id >= 2000) {
             if let Some(note) = self

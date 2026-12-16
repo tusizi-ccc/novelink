@@ -274,21 +274,12 @@ impl Page<Novelink> for Thread {
             HitId(2),
             HitId(3),
         );
-        tips::show(
-            cx,
-            f,
-            &tips::COMMENTS,
-            self.picker.is_none() && self.editing.is_none() && !self.busy,
-        );
     }
     fn leave(&mut self, _: &mut Cx<Novelink>) {
         self.editor.finish();
     }
 
     fn on_input(&mut self, cx: &mut Cx<Novelink>, e: &InputEvent) -> Transition<Novelink> {
-        if tips::input(cx, e, &tips::COMMENTS) {
-            return Transition::None;
-        }
         // 按下反馈由运行时负责；等完整手势再修改页面，避免按下/抬起各整页刷新一次。
         if matches!(e, InputEvent::Gesture(g) if g.kind == kn_platform::GestureKind::Down) {
             return Transition::None;

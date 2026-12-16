@@ -28,8 +28,13 @@ impl FrameCache {
     }
 
     fn commit(&mut self, frame: &Bitmap, regions: &[Rect]) {
-        for &rect in regions {
-            self.screen.blit(frame, rect, rect.x, rect.y);
+        if self.screen.is_color() && !frame.is_color() {
+            // 全部脏区已提交。返回纯文字页时释放不再需要的颜色平面。
+            self.screen.clone_from(frame);
+        } else {
+            for &rect in regions {
+                self.screen.blit(frame, rect, rect.x, rect.y);
+            }
         }
         self.valid = true;
     }

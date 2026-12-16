@@ -1,15 +1,5 @@
-//! 图片解码: JPEG / PNG → L8 灰度 `Bitmap` (墨水屏只需要灰度)。
-//!
-//! JPEG 用 DCT 缩放解码 (1/2、1/4、1/8), 只解到 "不小于目标尺寸" 的最小档 —— 1200×2234 的插图
-//! 放进 ~800 px 高的区域时只解 1/2, 设备上省下大半时间 (对应 Python 版 Pillow 的 `draft()`)。
-//! 之后再用 `Bitmap::fit_within` 区域平均缩到最终尺寸。
-//!
-//! 只取亮度 (墨水屏是灰度, 色度算出来也是白算):
-//! - YCbCr 存储的 JPEG: 关掉解码器的颜色转换, 直接取 Y 通道 (JFIF 的 Y 是全范围, 即 BT.601 灰度);
-//!   RGB 存储的 (Adobe transform 0 或分量 id 为 R/G/B) 仍走 RGB → 灰度。
-//! - 有损 WebP (无透明、非动图): 直接调 VP8 解码取亮度平面, 跳过 YUV → RGB 上采样;
-//!   VP8 的亮度是 16–235 的窄范围, 按 1.164 × (Y − 16) 拉伸 (与 RGB 转换的系数一致)。
-//!   无损 / 带透明 / 动图仍走完整解码。
+//! JPEG、PNG、WebP 解码。显示路径保留颜色，EPUB 内容分析可单独请求亮度。
+//! JPEG 按目标尺寸进行 DCT 缩放。透明像素在缩放前合成到白底。
 
 use std::io::Cursor;
 
@@ -39,28 +29,8 @@ impl std::error::Error for ImageError {}
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 
 /// 解码器自己的每块大缓冲 (多通道输出、渐进式 JPEG 的系数、PNG/WebP 的 RGB(A) 帧) 最多 64 MB。
-/// 加上最终的灰度位图, 峰值约 100 MB, 256 MB 的老机型 (框架已暂停) 也扛得住;
-/// 正常插图/漫画 (CDN 最高 2048 档, 原图通常 < 10 M 像素) 远在线内。
 /// 折算: RGB 约 21 M 像素, RGBA 16 M 像素, 4:2:0 渐进式 JPEG 约 21 M 像素。
 const MAX_BUFFER: u64 = 64 * 1024 * 1024;
-
-/// 仅用于用户在全屏预览中明确选择“仍要加载”的一次解码。
-/// 提高单缓冲额度, 原始像素硬上限保持不变; 不影响封面、漫画和其它并行任务。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ImageBudget {
-    #[default]
-    Normal,
-    LargeOriginal,
-}
-
-impl ImageBudget {
-    fn buffer_bytes(self) -> u64 {
-        match self {
-            Self::Normal => MAX_BUFFER,
-            Self::LargeOriginal => 96 * 1024 * 1024,
-        }
-    }
-}
 
 /// RGB → 灰度 (ITU-R BT.601, 整数近似)。
 #[inline]
@@ -103,6 +73,41 @@ fn from_pixels(width: u32, height: u32, data: &[u8], channels: usize) -> Result<
         }
     }
     Ok(out)
+}
+
+fn decode_pixels(
+    width: u32, height: u32, data: &[u8], channels: usize,
+    target: Option<(u32, u32)>, luma_only: bool,
+) -> Result<Bitmap, ImageError> {
+    let pixels = width as u64 * height as u64;
+    if pixels > MAX_PIXELS || pixels * channels as u64 > data.len() as u64 {
+        return Err(ImageError::TooLarge);
+    }
+    if luma_only || channels < 3 {
+        return from_pixels(width, height, data, channels);
+    }
+    // 每次只分配一个原尺寸通道。大图先按目标槽缩小，再保存 RGB。
+    let mut plane = Bitmap::new(width, height, 255);
+    let planes = std::array::from_fn(|index| {
+        for y in 0..height {
+            let start = y as usize * width as usize * channels;
+            let row = data[start..].chunks_exact(channels);
+            for (v, px) in plane.row_mut(y).iter_mut().zip(row) {
+                *v = if channels == 4 {
+                    let alpha = px[3] as u32;
+                    ((px[index] as u32 * alpha + 255 * (255 - alpha) + 127) / 255) as u8
+                } else {
+                    px[index]
+                };
+            }
+        }
+        match target {
+            Some((w, h)) if width > w || height > h => plane.fit_within(w, h),
+            _ => plane.clone(),
+        }
+    });
+    drop(plane);
+    Ok(Bitmap::from_rgb(planes))
 }
 
 /// JPEG 文件头里我们关心的部分: Adobe transform 与 SOF 的分量 (id, 水平采样, 垂直采样)。
@@ -223,7 +228,7 @@ fn decode_jpeg_with(bytes: &[u8], target: Option<(u32, u32)>, luma_only: bool, m
         // 未做颜色转换: 每像素 Y, Cb, Cr, 取 Y
         return from_plane(info.width as u32, info.height as u32, &pixels, info.width as usize * 3, 3, None);
     }
-    from_pixels(info.width as u32, info.height as u32, &pixels, channels as usize)
+    decode_pixels(info.width as u32, info.height as u32, &pixels, channels as usize, target, luma_only)
 }
 
 /// 从单个平面 (`step` 字节取一个) 建灰度位图, 可选查表映射。
@@ -297,7 +302,7 @@ fn webp_plain_vp8(bytes: &[u8]) -> Option<&[u8]> {
     None
 }
 
-fn decode_png(bytes: &[u8], max_buffer: u64) -> Result<Bitmap, ImageError> {
+fn decode_png(bytes: &[u8], target: Option<(u32, u32)>, luma_only: bool, max_buffer: u64) -> Result<Bitmap, ImageError> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     // 调色板/16 位/透明度统一展开成 8 位
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -316,37 +321,36 @@ fn decode_png(bytes: &[u8], max_buffer: u64) -> Result<Bitmap, ImageError> {
         png::ColorType::Rgba => 4,
         png::ColorType::Indexed => return Err(ImageError::Unsupported),
     };
-    from_pixels(frame.width, frame.height, &buf[..frame.buffer_size()], channels)
+    decode_pixels(frame.width, frame.height, &buf[..frame.buffer_size()], channels, target, luma_only)
 }
 
 /// WebP: 设备 (Linux) 上用静态编入的 libwebp (NEON, 直接解码到目标尺寸), 其它平台用 image-webp。
-fn decode_webp(bytes: &[u8], target: Option<(u32, u32)>, max_buffer: u64) -> Result<Bitmap, ImageError> {
+fn decode_webp(bytes: &[u8], target: Option<(u32, u32)>, luma_only: bool, max_buffer: u64) -> Result<Bitmap, ImageError> {
     #[cfg(kn_libwebp)]
     {
-        decode_webp_native(bytes, target, max_buffer)
+        decode_webp_native(bytes, target, luma_only, max_buffer)
     }
     #[cfg(not(kn_libwebp))]
     {
-        let _ = target;
-        decode_webp_with(bytes, true, max_buffer)
+        decode_webp_with(bytes, target, luma_only, max_buffer)
     }
 }
 
 #[cfg(kn_libwebp)]
 mod native {
     extern "C" {
-        pub fn kn_webp_decode_luma(data: *const u8, size: usize, tw: i32, th: i32, max_pixels: u64, max_bytes: u64, ow: *mut i32, oh: *mut i32, status: *mut i32) -> *mut u8;
+        pub fn kn_webp_decode(data: *const u8, size: usize, tw: i32, th: i32, color: i32, max_pixels: u64, max_bytes: u64, ow: *mut i32, oh: *mut i32, status: *mut i32) -> *mut u8;
         pub fn kn_webp_free(p: *mut u8);
     }
 }
 
-/// libwebp 解码亮度平面 (`target` 给出时用它的缩放器直接解码到等比放进 target 的尺寸)。
+/// Linux libwebp 直接缩放输出 Y 或 RGBA。
 #[cfg(kn_libwebp)]
-fn decode_webp_native(bytes: &[u8], target: Option<(u32, u32)>, max_buffer: u64) -> Result<Bitmap, ImageError> {
+fn decode_webp_native(bytes: &[u8], target: Option<(u32, u32)>, luma_only: bool, max_buffer: u64) -> Result<Bitmap, ImageError> {
     let (tw, th) = target.map_or((0, 0), |(w, h)| (w.min(i32::MAX as u32) as i32, h.min(i32::MAX as u32) as i32));
     let (mut w, mut h, mut status) = (0i32, 0i32, 0i32);
-    // SAFETY: bytes 在调用期间有效; 返回的缓冲区 (w*h 字节) 由 kn_webp_free 释放, 只在本函数内读取
-    let ptr = unsafe { native::kn_webp_decode_luma(bytes.as_ptr(), bytes.len(), tw, th, MAX_PIXELS, max_buffer, &mut w, &mut h, &mut status) };
+    // SAFETY: 返回值是连续的 Y 或 RGBA，释放前只在本函数内读取。
+    let ptr = unsafe { native::kn_webp_decode(bytes.as_ptr(), bytes.len(), tw, th, (!luma_only) as i32, MAX_PIXELS, max_buffer, &mut w, &mut h, &mut status) };
     if ptr.is_null() {
         return Err(match status {
             -1 => ImageError::TooLarge,
@@ -354,19 +358,27 @@ fn decode_webp_native(bytes: &[u8], target: Option<(u32, u32)>, max_buffer: u64)
         });
     }
     let (w, h) = (w as u32, h as u32);
-    let plane = unsafe { std::slice::from_raw_parts(ptr, w as usize * h as usize) };
-    let result = from_plane(w, h, plane, w as usize, 1, Some(&vp8_luma_lut()));
+    let channels = if luma_only { 1 } else { 4 };
+    let plane = unsafe { std::slice::from_raw_parts(ptr, w as usize * h as usize * channels) };
+    let result = if luma_only {
+        from_plane(w, h, plane, w as usize, 1, Some(&vp8_luma_lut()))
+    } else {
+        decode_pixels(w, h, plane, channels, target, false)
+    };
     unsafe { native::kn_webp_free(ptr) };
     result
 }
 
 #[cfg_attr(kn_libwebp, allow(dead_code))]
-fn decode_webp_with(bytes: &[u8], luma_only: bool, max_buffer: u64) -> Result<Bitmap, ImageError> {
-    if let Some(vp8) = webp_plain_vp8(bytes).filter(|_| luma_only) {
+fn decode_webp_with(bytes: &[u8], target: Option<(u32, u32)>, luma_only: bool, max_buffer: u64) -> Result<Bitmap, ImageError> {
+    let plain = webp_plain_vp8(bytes);
+    if let Some(vp8) = plain {
         // image-webp 读完帧头就按宏块对齐分配 Y/U/V 平面, 先自己看尺寸
         if vp8_dimensions(vp8).is_some_and(|(w, h)| (w.div_ceil(16) * 16) as u64 * (h.div_ceil(16) * 16) as u64 > MAX_PIXELS) {
             return Err(ImageError::TooLarge);
         }
+    }
+    if let Some(vp8) = plain.filter(|_| luma_only) {
         let frame = image_webp::vp8::Vp8Decoder::decode_frame(Cursor::new(vp8)).map_err(|e| ImageError::Decode(e.to_string()))?;
         let (w, h) = (frame.width as u32, frame.height as u32);
         // 亮度平面按宏块 (16) 对齐
@@ -388,24 +400,34 @@ fn decode_webp_with(bytes: &[u8], luma_only: bool, max_buffer: u64) -> Result<Bi
     let mut buf = vec![0; size];
     // 动图只取第一帧
     decoder.read_image(&mut buf).map_err(|e| ImageError::Decode(e.to_string()))?;
-    from_pixels(w, h, &buf, channels)
+    decode_pixels(w, h, &buf, channels, target, luma_only)
 }
 
 /// 解码为灰度位图。`target` 给出最终要显示的大致尺寸时, JPEG 会做 DCT 缩放 (结果不小于 target);
 /// 调用方再按需 `fit_within`。
 pub fn decode_gray(bytes: &[u8], target: Option<(u32, u32)>) -> Result<Bitmap, ImageError> {
-    decode_gray_with_budget(bytes, target, ImageBudget::Normal)
+    decode_impl(bytes, target, true)
 }
 
-/// 按本次请求的额度解码, 不修改全局限制。
-pub fn decode_gray_with_budget(bytes: &[u8], target: Option<(u32, u32)>, budget: ImageBudget) -> Result<Bitmap, ImageError> {
-    let max_buffer = budget.buffer_bytes();
+/// 解码用于显示的图片，给定目标时直接返回等比适配后的结果。
+pub fn decode_color(bytes: &[u8], target: Option<(u32, u32)>) -> Result<Bitmap, ImageError> {
+    let bitmap = decode_impl(bytes, target, false)?;
+    if let Some((w, h)) = target {
+        if bitmap.width() != w && bitmap.height() != h || bitmap.width() > w || bitmap.height() > h {
+            return Ok(bitmap.fit_within(w, h));
+        }
+    }
+    Ok(bitmap)
+}
+
+fn decode_impl(bytes: &[u8], target: Option<(u32, u32)>, luma_only: bool) -> Result<Bitmap, ImageError> {
+    let max_buffer = MAX_BUFFER;
     if bytes.starts_with(&[0xFF, 0xD8]) {
-        decode_jpeg_with(bytes, target, true, max_buffer)
+        decode_jpeg_with(bytes, target, luma_only, max_buffer)
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        decode_png(bytes, max_buffer)
+        decode_png(bytes, target, luma_only, max_buffer)
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        decode_webp(bytes, target, max_buffer)
+        decode_webp(bytes, target, luma_only, max_buffer)
     } else {
         Err(ImageError::Unsupported)
     }
@@ -487,6 +509,29 @@ mod tests {
     }
 
     #[test]
+    fn display_decodes_color_and_composites_alpha() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 3, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[255, 0, 0, 255, 0, 0, 255, 128, 0, 0, 0, 0]).unwrap();
+        }
+        let image = decode_color(&bytes, None).unwrap();
+        let row = image.rgb_row(0).unwrap();
+        assert_eq!(row.map(|p| p[0]), [255, 0, 0]);
+        assert_eq!(row.map(|p| p[1]), [127, 127, 255]);
+        assert_eq!(row.map(|p| p[2]), [255; 3]);
+        for bytes in [include_bytes!("../tests/data/color.jpg").as_slice(), include_bytes!("../tests/data/color.webp").as_slice()] {
+            let image = decode_color(bytes, Some((32, 32))).unwrap();
+            assert!(image.is_color());
+            assert!(image.width() <= 32 && image.height() <= 32);
+            assert!(!decode_gray(bytes, None).unwrap().is_color());
+        }
+    }
+
+    #[test]
     fn jpeg_luma_matches_rgb_path() {
         let bytes = include_bytes!("../tests/data/color.jpg");
         assert!(jpeg_is_ycbcr(bytes));
@@ -514,8 +559,8 @@ mod tests {
     fn webp_luma_matches_rgb_path() {
         let bytes = include_bytes!("../tests/data/color.webp");
         assert!(webp_plain_vp8(bytes).is_some());
-        let fast = decode_webp_with(bytes, true, MAX_BUFFER).unwrap();
-        let full = decode_webp_with(bytes, false, MAX_BUFFER).unwrap();
+        let fast = decode_webp_with(bytes, None, true, MAX_BUFFER).unwrap();
+        let full = decode_webp_with(bytes, None, false, MAX_BUFFER).unwrap();
         assert_close(&fast, &full, 8);
         // 带透明: 不走快速路径 (要合成到白底)
         assert!(webp_plain_vp8(include_bytes!("../tests/data/alpha.webp")).is_none());
@@ -527,8 +572,8 @@ mod tests {
     #[test]
     fn libwebp_matches_image_webp_luma() {
         let bytes = include_bytes!("../tests/data/color.webp");
-        let native = decode_webp_native(bytes, None, MAX_BUFFER).unwrap();
-        let reference = decode_webp_with(bytes, true, MAX_BUFFER).unwrap();
+        let native = decode_webp_native(bytes, None, true, MAX_BUFFER).unwrap();
+        let reference = decode_webp_with(bytes, None, true, MAX_BUFFER).unwrap();
         assert_eq!((native.width(), native.height()), (reference.width(), reference.height()));
         let max_diff = (0..native.height())
             .flat_map(|y| (0..native.width()).map(move |x| (x, y)))
@@ -537,10 +582,10 @@ mod tests {
             .unwrap();
         assert!(max_diff <= 1, "max diff {max_diff}");
         let (w, h) = (native.width() / 3, native.height() / 3);
-        let scaled = decode_webp_native(bytes, Some((w, h)), MAX_BUFFER).unwrap();
+        let scaled = decode_webp_native(bytes, Some((w, h)), true, MAX_BUFFER).unwrap();
         assert!(scaled.width() <= w && scaled.height() <= h && (scaled.width() == w || scaled.height() == h));
-        assert!(decode_webp_native(include_bytes!("../tests/data/alpha.webp"), Some((8, 8)), MAX_BUFFER).is_ok());
-        assert!(decode_webp_native(b"RIFF\0\0\0\0WEBPVP8 junk", None, MAX_BUFFER).is_err());
+        assert!(decode_webp_native(include_bytes!("../tests/data/alpha.webp"), Some((8, 8)), true, MAX_BUFFER).is_ok());
+        assert!(decode_webp_native(b"RIFF\0\0\0\0WEBPVP8 junk", None, true, MAX_BUFFER).is_err());
     }
 
     fn jpeg_is_ycbcr(bytes: &[u8]) -> bool {
@@ -561,8 +606,8 @@ mod tests {
     #[test]
     fn jpeg_limits_are_checked_before_decoding() {
         let bytes = jpeg_with_size(6000, 6000, 0xC0);
-        for budget in [ImageBudget::Normal, ImageBudget::LargeOriginal] {
-            assert!(matches!(decode_gray_with_budget(&bytes, Some((800, 1000)), budget), Err(ImageError::TooLarge)));
+        for decode in [decode_gray, decode_color] {
+            assert!(matches!(decode(&bytes, Some((800, 1000))), Err(ImageError::TooLarge)));
         }
         for (sof, target) in [(0xC0, None), (0xC2, Some((800, 1000)))] {
             let bytes = jpeg_with_size(6000, 5000, sof);

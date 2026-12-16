@@ -6,11 +6,6 @@ impl CloudPage {
         cx: &mut Cx<Novelink>,
         event: &InputEvent,
     ) -> Transition<Novelink> {
-        if let Some((tip, _)) = self.active_tip() {
-            if super::tips::input(cx, event, tip) {
-                return Transition::None;
-            }
-        }
         // 按下反馈由运行时负责；等完整手势再修改页面，避免按下/抬起各整页刷新一次。
         if matches!(event, InputEvent::Gesture(g) if g.kind == kn_platform::GestureKind::Down) {
             return Transition::None;
@@ -237,10 +232,13 @@ impl CloudPage {
                         .is_none()
                 {
                     self.editor.finish();
+                    self.editing = false;
                     if let Mode::Wenku(ref mut q, _) = self.mode {
                         *q = self.editor.text();
+                        self.page = 0;
+                        self.loading = false;
+                        self.load(cx);
                     }
-                    self.editing = false;
                     cx.request_redraw();
                     return Transition::None;
                 }
@@ -452,7 +450,7 @@ impl CloudPage {
                 Mode::Wenku(_, l) => {
                     self.choice = Some((
                         0,
-                        choice::Choice::new("选择分级", WENKU_LEVELS, Some(l as usize)),
+                        choice::Choice::new("选择分类", WENKU_LEVELS, Some(l as usize)),
                     ));
                     cx.request_redraw();
                 }
@@ -480,6 +478,11 @@ impl CloudPage {
                 }
                 _ => return Transition::Back,
             },
+            Some(13) if matches!(self.mode, Mode::Wenku(..)) && !self.editing => {
+                self.grid = !self.grid;
+                self.reflow_wenku(cx);
+                cx.request_redraw();
+            }
             Some(12) => {
                 self.load(cx);
             }

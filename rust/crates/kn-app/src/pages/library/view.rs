@@ -34,7 +34,6 @@ impl LibraryPage {
                 true,
             );
             self.render_editor(cx, frame);
-            tips::show(cx, frame, &tips::KEYBOARD, true);
             return;
         }
         if self.discover && self.searching {
@@ -191,42 +190,8 @@ impl LibraryPage {
                 50,
             );
             y += m.touch + gap / 2;
-            let bar_h = m.touch;
-            let inner_w = width - 2 * m.margin;
-            let cell_gap = m.margin / 3;
-            let w1 = (inner_w as f32 * 0.56).round() as u32;
-            let w2 = (inner_w as f32 * 0.24).round() as u32;
-            let w3 = inner_w.saturating_sub(w1 + w2 + cell_gap * 2);
-            let x1 = m.margin as i32;
-            let x2 = x1 + w1 as i32 + cell_gap as i32;
-            let x3 = x2 + w2 as i32 + cell_gap as i32;
-            search_bar(
-                cx,
-                frame,
-                Rect::new(x1, y as i32, w1, bar_h),
-                &self.query.query,
-                "搜索 Web 小说…",
-                20,
-                29,
-            );
-            let sort_label = ["更新", "点击", "相关"][(self.query.sort as usize).min(2)];
-            select_button(
-                cx,
-                frame,
-                Rect::new(x2, y as i32, w2, bar_h),
-                sort_label,
-                22,
-                !self.loading,
-            );
-            button_in_rect(
-                cx,
-                frame,
-                Rect::new(x3, y as i32, w3, bar_h),
-                "筛选",
-                21,
-                !self.loading,
-            );
-            y += bar_h + gap;
+            discover_toolbar(cx, frame, y, &self.query.query, false, self.loading);
+            y += m.touch + gap;
         }
         if self.searching {
             if !self.editing {

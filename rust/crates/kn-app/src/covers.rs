@@ -10,10 +10,10 @@ pub struct Metadata {
 pub fn fallback(size: (u32, u32)) -> Result<Bitmap, String> {
     static IMAGE: std::sync::OnceLock<Result<Bitmap, String>> = std::sync::OnceLock::new();
     match IMAGE.get_or_init(|| {
-        kn_render::image::decode_gray(include_bytes!("../../../../assets/no_cover.webp"), None)
+        kn_render::image::decode_color(include_bytes!("../../../../assets/no_cover.webp"), None)
             .map_err(|e| e.to_string())
     }) {
-        Ok(image) => Ok(image.fit_within(size.0, size.1).dithered()),
+        Ok(image) => Ok(image.fit_within(size.0, size.1)),
         Err(e) => Err(e.clone()),
     }
 }
@@ -150,8 +150,7 @@ pub fn spawn<M: std::any::Any + Send>(
                 }
                 crate::images::spawn_on(spawner, repo, url, move |bytes| {
                     let result = bytes.and_then(|b| {
-                        b.decode(Some(size), kn_render::image::ImageBudget::Normal)
-                            .map(|b| b.fit_within(size.0, size.1).dithered())
+                        b.decode(Some(size))
                             .map_err(|e| e.to_string())
                     });
                     finish(meta, result)

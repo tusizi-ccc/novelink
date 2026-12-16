@@ -17,12 +17,18 @@ pub fn present(frame: &Bitmap, regions: &[Rect]) -> bool {
         for region in regions {
             let Some(r) = region.intersect(&frame.bounds()) else { continue };
             for y in r.y as usize..r.bottom() as usize {
-                let src = y * frame.stride() + r.x as usize;
-                let dst = y * stride + 4 * r.x as usize;
-                let row = &frame.data()[src..src + r.w as usize];
-                let output = &mut pixels[dst..dst + 4 * row.len()];
-                for (&gray, rgba) in row.iter().zip(output.chunks_exact_mut(4)) {
-                    rgba.copy_from_slice(&[gray, gray, gray, 255]);
+                let x = r.x as usize;
+                let dst = y * stride + 4 * x;
+                let output = &mut pixels[dst..dst + 4 * r.w as usize];
+                if let Some([red, green, blue]) = frame.rgb_row(y as u32) {
+                    for (i, rgba) in output.chunks_exact_mut(4).enumerate() {
+                        rgba.copy_from_slice(&[red[x + i], green[x + i], blue[x + i], 255]);
+                    }
+                } else {
+                    let row = &frame.row(y as u32)[x..x + r.w as usize];
+                    for (&gray, rgba) in row.iter().zip(output.chunks_exact_mut(4)) {
+                        rgba.copy_from_slice(&[gray, gray, gray, 255]);
+                    }
                 }
             }
         }

@@ -1,6 +1,6 @@
 use crate::geom::Rect;
 
-/// L8 灰度位图, 行主序, `stride >= width`。
+/// 灰度底图。仅在出现彩色像素时追加三个同尺寸的单通道平面。
 ///
 /// 帧缓冲的 stride 可能大于宽度 (KPW5: 宽 1236, stride 1248), 因此所有操作按行处理,
 /// 不得假设 `data.len() == width * height`。
@@ -10,6 +10,7 @@ pub struct Bitmap {
     height: u32,
     stride: usize,
     data: Vec<u8>,
+    rgb: Option<Box<[Bitmap; 3]>>,
 }
 
 impl Bitmap {
@@ -27,6 +28,41 @@ impl Bitmap {
             height,
             stride,
             data: vec![fill; len],
+            rgb: None,
+        }
+    }
+
+    pub(crate) fn from_rgb(planes: [Bitmap; 3]) -> Self {
+        let [r, g, b] = &planes;
+        debug_assert!(planes.iter().all(|p| p.rgb.is_none() && p.bounds() == r.bounds() && p.stride == r.stride));
+        if r.data == g.data && r.data == b.data {
+            return planes.into_iter().next().unwrap();
+        }
+        let mut image = Self::with_stride(r.width, r.height, r.stride, 0);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = ((77 * r.data[i] as u32 + 150 * g.data[i] as u32 + 29 * b.data[i] as u32 + 128) >> 8) as u8;
+        }
+        image.rgb = Some(Box::new(planes));
+        image
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.data.len() * if self.rgb.is_some() { 4 } else { 1 }
+    }
+
+    pub fn is_color(&self) -> bool {
+        self.rgb.is_some()
+    }
+
+    pub fn rgb_row(&self, y: u32) -> Option<[&[u8]; 3]> {
+        self.rgb.as_ref().map(|p| [p[0].row(y), p[1].row(y), p[2].row(y)])
+    }
+
+    fn paint_rgb(&mut self, mut paint: impl FnMut(&mut Bitmap)) {
+        if let Some(planes) = &mut self.rgb {
+            for plane in planes.iter_mut() {
+                paint(plane);
+            }
         }
     }
 
@@ -46,7 +82,8 @@ impl Bitmap {
     pub fn data(&self) -> &[u8] {
         &self.data
     }
-    pub fn data_mut(&mut self) -> &mut [u8] {
+    #[cfg(test)]
+    fn data_mut(&mut self) -> &mut [u8] {
         &mut self.data
     }
     /// 第 y 行的可见像素 (长度 = width)。
@@ -54,7 +91,7 @@ impl Bitmap {
         let start = y as usize * self.stride;
         &self.data[start..start + self.width as usize]
     }
-    pub fn row_mut(&mut self, y: u32) -> &mut [u8] {
+    pub(crate) fn row_mut(&mut self, y: u32) -> &mut [u8] {
         let start = y as usize * self.stride;
         let w = self.width as usize;
         &mut self.data[start..start + w]
@@ -69,6 +106,11 @@ impl Bitmap {
         let Some(r) = r.intersect(&self.bounds()) else {
             return;
         };
+        if r == self.bounds() {
+            self.rgb = None;
+        } else {
+            self.paint_rgb(|p| p.fill_rect(r, value));
+        }
         let x0 = r.x as usize;
         let x1 = r.right() as usize;
         for y in r.y..r.bottom() {
@@ -107,6 +149,14 @@ impl Bitmap {
         outline: Option<u8>,
         line_width: u32,
     ) {
+        // 内部也会调用 fill_rect，分开绘制，避免重复混合。
+        self.paint_rgb(|p| p.rounded_plane(r, radius, fill, outline, line_width));
+        let rgb = self.rgb.take();
+        self.rounded_plane(r, radius, fill, outline, line_width);
+        self.rgb = rgb;
+    }
+
+    fn rounded_plane(&mut self, r: Rect, radius: u32, fill: Option<u8>, outline: Option<u8>, line_width: u32) {
         if r.is_empty() {
             return;
         }
@@ -218,6 +268,7 @@ impl Bitmap {
 
     /// 抗锯齿直线 (带线宽, 圆头), 用于图标绘制。
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, value: u8) {
+        self.paint_rgb(|p| p.line(x0, y0, x1, y1, width, value));
         let half = (width.max(1.0)) / 2.0;
         let dx = x1 - x0;
         let dy = y1 - y0;
@@ -268,6 +319,7 @@ impl Bitmap {
 
     /// 反相矩形内像素 (按下反馈用)。
     pub fn invert_rect(&mut self, r: Rect) {
+        self.paint_rgb(|p| p.invert_rect(r));
         let Some(r) = r.intersect(&self.bounds()) else {
             return;
         };
@@ -291,6 +343,7 @@ impl Bitmap {
         let Some(clip) = r.intersect(&self.bounds()) else {
             return;
         };
+        self.paint_rgb(|p| p.invert_rounded(r, radius));
         let rad = radius as f32;
         let (top_c, bot_c) = (r.y as f32 + rad, r.bottom() as f32 - rad);
         let (left_c, right_c) = (r.x as f32 + rad, r.right() as f32 - rad);
@@ -331,6 +384,17 @@ impl Bitmap {
         let Some(dst_clip) = dst_rect.intersect(&self.bounds()) else {
             return;
         };
+        if src.rgb.is_some() && self.rgb.is_none() {
+            self.rgb = Some(Box::new(std::array::from_fn(|_| self.clone())));
+        } else if src.rgb.is_none() && dst_clip == self.bounds() {
+            self.rgb = None;
+        }
+        if let Some(planes) = &mut self.rgb {
+            for (i, p) in planes.iter_mut().enumerate() {
+                let channel = src.rgb.as_ref().map_or(src, |channels| &channels[i]);
+                p.blit(channel, src_rect, dx, dy);
+            }
+        }
         // Re-derive the corresponding src offset after dst clipping.
         let off_x = dst_clip.x - dst_rect.x;
         let off_y = dst_clip.y - dst_rect.y;
@@ -349,6 +413,7 @@ impl Bitmap {
     /// `mask` 为紧凑排列的 `mask_w * mask_h` 覆盖率 (0..=255)。这是文字绘制热路径:
     /// 无分支 u16 运算 (cov=0 保持原值, cov=255 得到 color, 都是精确的), 让 LLVM 用 NEON 8 路向量化。
     pub fn blend_mask(&mut self, mask: &[u8], mask_w: u32, mask_h: u32, dx: i32, dy: i32, color: u8) {
+        self.paint_rgb(|p| p.blend_mask(mask, mask_w, mask_h, dx, dy, color));
         if mask_w == 0 || mask_h == 0 {
             return;
         }
@@ -370,46 +435,8 @@ impl Bitmap {
     }
 
     /// 与 `other` (同尺寸) 比较, 返回所有不同像素的包围盒; 完全相同返回 None。
-    /// 用于刷新调度的差分。热路径是"整行相同"的判断: 按 u32 异或后 OR 归约, 循环内无提前退出,
-    /// 便于 NEON 向量化 (不用 `a == b`: 那会调用 musl 的逐字节 memcmp, 设备上慢一倍以上)。
-    /// 只有确实不同的行才逐字节找左右边界, 并且只扫描当前包围盒之外的部分。
     pub fn diff_bbox(&self, other: &Bitmap) -> Option<Rect> {
-        if self.width != other.width || self.height != other.height {
-            return None;
-        }
-        let w = self.width as usize;
-        let mut min_x = w;
-        let mut max_x = 0usize;
-        let mut min_y = u32::MAX;
-        let mut max_y = 0u32;
-        for y in 0..self.height {
-            let a = &self.row(y)[..w];
-            let b = &other.row(y)[..w];
-            if rows_equal(a, b) {
-                continue;
-            }
-            // 左边界: 只需看 min_x 之前; 右边界: 只需看 max_x 之后。
-            if let Some(x) = (0..min_x).find(|&x| a[x] != b[x]) {
-                min_x = x;
-            }
-            let from = if max_x == 0 && min_y == u32::MAX { 0 } else { max_x + 1 };
-            if let Some(x) = (from..w).rev().find(|&x| a[x] != b[x]) {
-                max_x = x;
-            }
-            if min_y == u32::MAX {
-                min_y = y;
-            }
-            max_y = y;
-        }
-        if min_y == u32::MAX {
-            return None;
-        }
-        Some(Rect::new(
-            min_x as i32,
-            min_y as i32,
-            (max_x - min_x + 1) as u32,
-            max_y - min_y + 1,
-        ))
+        self.diff_regions(other, u32::MAX, 1).into_iter().next()
     }
 
     /// 与 `other` 比较, 按纵向分成若干互不相交的变化区域 (KOReader 式的多脏区):
@@ -423,25 +450,27 @@ impl Bitmap {
         // (min_x, max_x, min_y, max_y)
         let mut bands: Vec<(usize, usize, u32, u32)> = Vec::new();
         for y in 0..self.height {
-            let a = &self.row(y)[..w];
-            let b = &other.row(y)[..w];
-            if rows_equal(a, b) {
+            let a = self.rgb_row(y).unwrap_or([self.row(y); 3]);
+            let b = other.rgb_row(y).unwrap_or([other.row(y); 3]);
+            let channels = if self.is_color() || other.is_color() { 3 } else { 1 };
+            let changed = |x: usize| (0..channels).any(|c| a[c][x] != b[c][x]);
+            if (0..channels).all(|c| rows_equal(a[c], b[c])) {
                 continue;
             }
             match bands.last_mut() {
                 Some(band) if y - band.3 <= gap => {
                     // 与 diff_bbox 相同: 只扫描当前左右边界之外的部分
-                    if let Some(x) = (0..band.0).find(|&x| a[x] != b[x]) {
+                    if let Some(x) = (0..band.0).find(|&x| changed(x)) {
                         band.0 = x;
                     }
-                    if let Some(x) = (band.1 + 1..w).rev().find(|&x| a[x] != b[x]) {
+                    if let Some(x) = (band.1 + 1..w).rev().find(|&x| changed(x)) {
                         band.1 = x;
                     }
                     band.3 = y;
                 }
                 _ => {
-                    let left = (0..w).find(|&x| a[x] != b[x]).unwrap_or(0);
-                    let right = (left..w).rev().find(|&x| a[x] != b[x]).unwrap_or(left);
+                    let left = (0..w).find(|&x| changed(x)).unwrap_or(0);
+                    let right = (left..w).rev().find(|&x| changed(x)).unwrap_or(left);
                     bands.push((left, right, y, y));
                 }
             }
@@ -463,6 +492,9 @@ impl Bitmap {
 
     /// 双线性/区域平均缩放到 (w, h), 用于封面与插图。缩小时用区域平均以免锯齿。
     pub fn resize(&self, w: u32, h: u32) -> Bitmap {
+        if let Some(planes) = &self.rgb {
+            return Bitmap::from_rgb(std::array::from_fn(|i| planes[i].resize(w, h)));
+        }
         if w == 0 || h == 0 {
             return Bitmap::new(w, h, 0);
         }
@@ -590,82 +622,19 @@ impl Bitmap {
         self.resize(w, h)
     }
 
-    /// 把自己按 `scale` (目标像素 / 源像素) 双线性采样到 `out` 的 `dst` 区域:
-    /// 目标像素 (x, y) 对应源坐标 (src_x + (x - dst.x) / scale, src_y + (y - dst.y) / scale)。
-    /// 落在源图外的目标像素保持不变。用于插图预览的放大/平移 (只渲染可见部分)。
-    /// 定点 16.16 运算; 每行先算好源列下标与权重, 内循环只有整数乘加。
-    pub fn sample_into(&self, out: &mut Bitmap, dst: Rect, scale: f32, src_x: f32, src_y: f32) {
-        let Some(dst) = dst.intersect(&out.bounds()) else { return };
-        if self.width == 0 || self.height == 0 || scale <= 0.0 {
-            return;
-        }
-        let inv = 1.0 / scale;
-        let (sw, sh) = (self.width as i64, self.height as i64);
-        // 列表: (起始目标列, 源列 x0, 权重 0..=256); 源坐标取像素中心
-        let mut cols: Vec<(usize, u32, u32)> = Vec::with_capacity(dst.w as usize);
-        for dx in 0..dst.w {
-            let fx = src_x + (dx as f32 + 0.5) * inv - 0.5;
-            if fx < -0.5 || fx > sw as f32 - 0.5 {
-                continue;
-            }
-            let fx = fx.clamp(0.0, (sw - 1) as f32);
-            let x0 = fx.floor() as u32;
-            let w = ((fx - x0 as f32) * 256.0) as u32;
-            cols.push(((dst.x as u32 + dx) as usize, x0, w));
-        }
-        for dy in 0..dst.h {
-            let fy = src_y + (dy as f32 + 0.5) * inv - 0.5;
-            if fy < -0.5 || fy > sh as f32 - 0.5 {
-                continue;
-            }
-            let fy = fy.clamp(0.0, (sh - 1) as f32);
-            let y0 = fy.floor() as u32;
-            let y1 = (y0 + 1).min(sh as u32 - 1);
-            let wy = ((fy - y0 as f32) * 256.0) as u32;
-            let r0 = self.row(y0);
-            let r1 = self.row(y1);
-            let last = sw as usize - 1;
-            let orow = out.row_mut(dst.y as u32 + dy);
-            for &(ox, x0, wx) in &cols {
-                let x0 = x0 as usize;
-                let x1 = (x0 + 1).min(last);
-                let top = r0[x0] as u32 * (256 - wx) + r0[x1] as u32 * wx;
-                let bot = r1[x0] as u32 * (256 - wx) + r1[x1] as u32 * wx;
-                orow[ox] = ((top * (256 - wy) + bot * wy + (1 << 15)) >> 16) as u8;
-            }
-        }
-    }
-
-    /// 图片用: 把 `rect` 区域按 8x8 有序抖动 (Bayer) 量化到墨水屏的 16 级灰 (0x00, 0x11, ..., 0xFF)。
-    /// 不抖动时面板按自己的规则截断, JPEG 噪点让 254/255 混杂的 "白" 底显示成浅灰底上的白斑,
-    /// 渐变也会出色带 (KOReader 在 Kindle 上同样对图片抖动)。抖动相位取位图坐标。
-    pub fn dither16(&mut self, rect: Rect) {
-        let Some(r) = rect.intersect(&self.bounds()) else { return };
-        let lut = dither_lut();
-        for y in r.y as u32..r.y as u32 + r.h {
-            let lrow = &lut[(y as usize & 7) * 8 * 256..][..8 * 256];
-            let row = &mut self.row_mut(y)[r.x as usize..r.x as usize + r.w as usize];
-            let x0 = r.x as usize;
-            for (i, p) in row.iter_mut().enumerate() {
-                *p = lrow[((x0 + i) & 7) * 256 + *p as usize];
-            }
-        }
-    }
-
-    /// 整张图 [`dither16`](Self::dither16), 便于链式调用 (`decode → fit_within → dithered`)。
-    pub fn dithered(mut self) -> Bitmap {
-        self.dither16(self.bounds());
-        self
-    }
-
-    /// 导出可见像素为 8 位灰度 PNG, 不包含 stride 填充。
+    /// 导出可见像素为 PNG，不包含 stride 填充。
     pub fn write_png(&self, output: impl std::io::Write) -> Result<(), png::EncodingError> {
         let mut encoder = png::Encoder::new(output, self.width, self.height);
-        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_color(if self.is_color() { png::ColorType::Rgb } else { png::ColorType::Grayscale });
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
         let packed;
-        let data = if self.stride == self.width as usize {
+        let data = if let Some(rgb) = &self.rgb {
+            packed = (0..self.height).flat_map(|y| {
+                (0..self.width).flat_map(move |x| [rgb[0].get(x, y), rgb[1].get(x, y), rgb[2].get(x, y)])
+            }).collect::<Vec<_>>();
+            &packed
+        } else if self.stride == self.width as usize {
             &self.data
         } else {
             packed = (0..self.height)
@@ -687,34 +656,6 @@ impl Bitmap {
         }
         out
     }
-}
-
-/// `dither16` 的查表: [Bayer 行 y&7][列 x&7][灰度] → 16 级之一。
-/// 级别 = floor(v * 15 / 255 + (t + 0.5) / 64), t = 8x8 Bayer 阈值 0..64。
-fn dither_lut() -> &'static [u8] {
-    static LUT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    LUT.get_or_init(|| {
-        const B: [[u32; 8]; 8] = [
-            [0, 32, 8, 40, 2, 34, 10, 42],
-            [48, 16, 56, 24, 50, 18, 58, 26],
-            [12, 44, 4, 36, 14, 46, 6, 38],
-            [60, 28, 52, 20, 62, 30, 54, 22],
-            [3, 35, 11, 43, 1, 33, 9, 41],
-            [51, 19, 59, 27, 49, 17, 57, 25],
-            [15, 47, 7, 39, 13, 45, 5, 37],
-            [63, 31, 55, 23, 61, 29, 53, 21],
-        ];
-        let mut lut = Vec::with_capacity(64 * 256);
-        for row in &B {
-            for &t in row {
-                for v in 0..256u32 {
-                    let level = (v * 15 * 128 + (2 * t + 1) * 255) / (255 * 128);
-                    lut.push((level.min(15) * 17) as u8);
-                }
-            }
-        }
-        lut
-    })
 }
 
 /// 单像素覆盖率混合: round((d * (255 - cov) + c * cov) / 255), 精确舍入。
@@ -841,53 +782,22 @@ fn blend(dst: u8, color: u8, coverage: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn dither16_quantizes_to_panel_levels() {
-        let mut b = Bitmap::new(16, 16, 254);
-        b.dither16(b.bounds());
-        let px: Vec<u8> = (0..16).flat_map(|y| b.row(y).to_vec()).collect();
-        // 只出现面板的 16 级灰; 254 几乎全白
-        assert!(px.iter().all(|&v| v % 17 == 0));
-        let white = px.iter().filter(|&&v| v == 255).count();
-        assert!(white >= 240, "{white}");
-        for v in [0u8, 17, 136, 255] {
-            let mut b = Bitmap::new(8, 8, v);
-            b.dither16(b.bounds());
-            assert!((0..8).all(|y| b.row(y).iter().all(|&p| p == v)), "{v}");
-        }
-        // 8x8 块的平均灰度不变
-        for v in [30u8, 100, 200, 247] {
-            let mut b = Bitmap::new(8, 8, v);
-            b.dither16(b.bounds());
-            let sum: u32 = (0..8).flat_map(|y| b.row(y).to_vec()).map(|p| p as u32).sum();
-            assert!((sum as f32 / 64.0 - v as f32).abs() <= 1.0, "{v}: {}", sum as f32 / 64.0);
-        }
-        // 只改 rect 内
-        let mut b = Bitmap::new(8, 8, 100);
-        b.dither16(Rect::new(0, 0, 4, 8));
-        assert!((0..8).all(|y| b.row(y)[4..].iter().all(|&p| p == 100)));
-    }
-
-    #[test]
-    fn sample_into_scales_and_offsets() {
-        // 2x1 源: 黑, 白; 放大 2 倍到 4x1
-        let mut src = Bitmap::new(2, 1, 0);
-        src.row_mut(0)[1] = 255;
-        let mut out = Bitmap::new(6, 1, 77);
-        src.sample_into(&mut out, Rect::new(1, 0, 4, 1), 2.0, 0.0, 0.0);
-        let row = out.row(0);
-        assert_eq!(row[0], 77, "dst 区域外不动");
-        assert_eq!(row[1], 0);
-        assert!(row[2] > 0 && row[2] < 128 && row[3] > 128 && row[3] < 255, "{row:?}");
-        assert_eq!(row[4], 255);
-        assert_eq!(row[5], 77);
-        // 平移到源图外: 目标保持不变
-        let mut out = Bitmap::new(4, 1, 9);
-        src.sample_into(&mut out, Rect::new(0, 0, 4, 1), 1.0, 10.0, 0.0);
-        assert_eq!(out.row(0)[..4], [9, 9, 9, 9]);
-        // 1:1 原样拷贝
-        let mut out = Bitmap::new(2, 1, 9);
-        src.sample_into(&mut out, Rect::new(0, 0, 2, 1), 1.0, 0.0, 0.0);
-        assert_eq!(out.row(0)[..2], [0, 255]);
+    fn equal_luma_color_changes_and_overlays() {
+        let solid = |rgb: [u8; 3]| Bitmap::from_rgb(rgb.map(|v| Bitmap::new(2, 2, v)));
+        let red = solid([150, 0, 0]);
+        let green = solid([0, 77, 0]);
+        assert_eq!(red.row(0), green.row(0));
+        let mut frame = red.resize(4, 4);
+        frame.blit(&green, green.bounds(), -1, 1);
+        assert_eq!(frame.diff_regions(&red.resize(4, 4), 1, 4), vec![Rect::new(0, 1, 1, 2)]);
+        assert_eq!(frame.rgb_row(1).unwrap()[1][0], 77);
+        frame.invert_rect(Rect::new(0, 1, 1, 1));
+        assert_eq!(frame.rgb_row(1).unwrap()[1][0], 178);
+        frame.blend_mask(&[255], 1, 1, 0, 1, 99);
+        assert_eq!(frame.rgb_row(1).unwrap().map(|c| c[0]), [99; 3]);
+        frame.fill_rect(frame.bounds(), 255);
+        assert_eq!(frame.byte_len(), 16);
+        assert!(!frame.is_color());
     }
 
     use super::*;

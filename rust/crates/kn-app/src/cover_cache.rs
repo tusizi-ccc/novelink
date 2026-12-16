@@ -9,12 +9,12 @@ pub trait Weight {
 }
 impl Weight for Option<kn_render::Bitmap> {
     fn bytes(&self) -> usize {
-        self.as_ref().map_or(0, |b| b.data().len())
+        self.as_ref().map_or(0, |b| b.byte_len())
     }
 }
 impl Weight for Option<(crate::covers::Metadata, kn_render::Bitmap)> {
     fn bytes(&self) -> usize {
-        self.as_ref().map_or(0, |(_, b)| b.data().len())
+        self.as_ref().map_or(0, |(_, b)| b.byte_len())
     }
 }
 struct Entry<V> {

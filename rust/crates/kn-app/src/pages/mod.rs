@@ -331,6 +331,37 @@ pub fn select_button(
     widgets::select_button(&mut ink, frame, &cx.theme, &m, r, label, enabled);
     cx.hits.add(HitId(id), r).rounded(m.radius).enabled(enabled);
 }
+
+/// 两个操作按钮分配同一个整数宽度，余数留给搜索栏。
+fn discover_rects(width: u32, m: &widgets::Metrics, y: u32) -> [Rect; 3] {
+    let inner = width.saturating_sub(2 * m.margin);
+    let gap = m.margin / 3;
+    let button = (inner + 2) / 5;
+    let search = inner.saturating_sub(2 * (gap + button));
+    let left = m.margin;
+    let x = left + search + gap;
+    [
+        Rect::new(left as i32, y as i32, search, m.touch),
+        Rect::new(x as i32, y as i32, button, m.touch),
+        Rect::new((x + gap + button) as i32, y as i32, button, m.touch),
+    ]
+}
+
+fn discover_toolbar(
+    cx: &mut Cx<Novelink>, frame: &mut Bitmap, y: u32, query: &str,
+    wenku: bool, loading: bool,
+) {
+    let [search, first, second] = discover_rects(cx.width, &cx.app.metrics, y);
+    let (placeholder, search_id, a, b) = if wenku {
+        ("搜索文库小说…", 10, ("分类", 11), ("视图", 13))
+    } else {
+        ("搜索 Web 小说…", 20, ("排序", 22), ("筛选", 21))
+    };
+    search_bar(cx, frame, search, query, placeholder, search_id, 29);
+    button_in_rect(cx, frame, first, a.0, a.1, !loading);
+    button_in_rect(cx, frame, second, b.0, b.1, !loading);
+}
+
 pub fn search_bar(
     cx: &mut Cx<Novelink>,
     frame: &mut Bitmap,
@@ -442,7 +473,6 @@ pub fn pager(cx: &mut Cx<Novelink>, frame: &mut Bitmap, page: usize, pages: usiz
     );
 }
 
-pub mod image;
 
 /// Start-coordinate taps and list swipes share the same guarded page actions.
 pub fn page_hit(cx: &Cx<Novelink>, event: &InputEvent) -> Option<u32> {

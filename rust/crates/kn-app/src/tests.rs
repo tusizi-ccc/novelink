@@ -10,6 +10,15 @@ fn temporary() -> std::path::PathBuf {
     std::fs::create_dir_all(&p).unwrap();
     p
 }
+#[cfg(any(windows, target_os = "android"))]
+fn test_font() -> &'static std::path::Path {
+    std::path::Path::new(if cfg!(windows) {
+        "C:/Windows/Fonts/arial.ttf"
+    } else {
+        "/system/fonts/Roboto-Regular.ttf"
+    })
+}
+
 fn synthetic_epub() -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, text) in [
@@ -389,7 +398,7 @@ fn queued_history_request_keeps_its_submitting_account() {
 fn inline_controls_render_as_spaces_and_fit_on_utf8_boundaries() {
     use kn_render::{Bitmap, FontStore, GlyphCache, TextStyle};
     let mut fonts = FontStore::new();
-    let font = fonts.load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf")).unwrap();
+    let font = fonts.load_file(test_font()).unwrap();
     let chain = [font];
     let style = TextStyle { fonts: &chain, size_px: 24.0 };
     let mut glyphs = GlyphCache::new(1024 * 1024);
@@ -454,7 +463,7 @@ fn reader_loads_custom_font_through_local_worker() {
     let store=store::Store::new(root.clone(),"https://example.com");
     let key=epub::import(&store,&"async-font",&synthetic_epub(),"sample.epub").unwrap();
     let mut fonts=kn_render::FontStore::new();
-    let ui=fonts.load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf")).unwrap();
+    let ui=fonts.load_file(test_font()).unwrap();
     let config=store::Config{api_base_url:"https://example.com".into(),offline:true,operation_tips:false,welcome_skipped:true,reader_font:"reader.ttf".into(),..Default::default()};
     let app=Novelink::new(root.clone(),config,vec![ui],600,800,167).unwrap();
     let mut ui=kn_ui::Headless::new(app,fonts,600,800).unwrap();
@@ -500,16 +509,21 @@ fn epub_navigation_preserves_fragments_and_old_spine_ids() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 fn modal_test_ui() -> (std::path::PathBuf,kn_ui::Headless<Novelink>) {
+    offline_ui(600, 800)
+}
+
+#[cfg(any(windows, target_os = "android"))]
+fn offline_ui(width: u32, height: u32) -> (std::path::PathBuf, kn_ui::Headless<Novelink>) {
     let root=temporary();let mut fonts=kn_render::FontStore::new();
-    let font=fonts.load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf")).unwrap();
+    let font=fonts.load_file(test_font()).unwrap();
     let config=store::Config{api_base_url:"https://example.com".into(),offline:true,operation_tips:false,welcome_skipped:true,..Default::default()};
-    let app=Novelink::new(root.clone(),config,vec![font],600,800,167).unwrap();
-    let mut ui=kn_ui::Headless::new(app,fonts,600,800).unwrap();ui.settle(std::time::Duration::from_secs(1));
+    let app=Novelink::new(root.clone(),config,vec![font],width,height,167).unwrap();
+    let mut ui=kn_ui::Headless::new(app,fonts,width,height).unwrap();ui.settle(std::time::Duration::from_secs(1));
     (root,ui)
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 fn tap_ui(ui:&mut kn_ui::Headless<Novelink>,x:i32,y:i32) {
     ui.input(&kn_platform::InputEvent::Gesture(kn_platform::Gesture{kind:kn_platform::GestureKind::Tap,start:(x,y),end:(x,y),duration_ms:60}));
 }
@@ -718,11 +732,11 @@ fn config_load_migrates_legacy_u64_tips_seen_and_preserves_string_keys() {
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 fn tips_modal_lifecycle_later_got_it_and_settings_reset() {
     let root=temporary();
     let mut fonts=kn_render::FontStore::new();
-    let font=fonts.load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf")).unwrap();
+    let font=fonts.load_file(test_font()).unwrap();
     let config=store::Config{api_base_url:"https://example.com".into(),offline:true,operation_tips:true,welcome_skipped:true,..Default::default()};
     let app=Novelink::new(root.clone(),config.clone(),vec![font],1236,1648,300).unwrap();
     let mut ui=kn_ui::Headless::new(app,fonts,1236,1648).unwrap();
@@ -741,7 +755,7 @@ fn tips_modal_lifecycle_later_got_it_and_settings_reset() {
     // 模拟重启: tips_later 清空，「感觉会忘记」的提示再次弹出, 点「我知道了」持久化写入 config.toml。
     let reloaded=store::Config::load(&root).unwrap();
     let mut fonts2=kn_render::FontStore::new();
-    let font2=fonts2.load_file(std::path::Path::new("C:/Windows/Fonts/arial.ttf")).unwrap();
+    let font2=fonts2.load_file(test_font()).unwrap();
     let app=Novelink::new(root.clone(),reloaded,vec![font2],1236,1648,300).unwrap();
     let mut ui=kn_ui::Headless::new(app,fonts2,1236,1648).unwrap();
     ui.push(Box::new(pages::library::LibraryPage::shelf()));
@@ -756,22 +770,35 @@ fn tips_modal_lifecycle_later_got_it_and_settings_reset() {
     assert!(store::Config::load(&root).unwrap().tips_seen.iter().any(|k| k=="shelf"));
 
     // 设置里重开「操作提示」时同时清空 tips_seen 与 tips_later。
+    // 保留旧版本的无效提示记录，确认重新开启后也不会出现旧弹窗。
     ui.app().tips_later.insert("keyboard");
+    const TIPS_TOGGLE: kn_ui::HitId = kn_ui::HitId(100 + 4 + 2); // 显示组第 2 行
     let settings=Box::new(pages::settings::SettingsPage::new(ui.app()));
     ui.push(settings);
     let _=ui.frame();
     let disp=ui.hits().rect_of(kn_ui::HitId(11)).unwrap();
     tap_ui(&mut ui,disp.x+disp.w as i32/2,disp.y+disp.h as i32/2);
     let _=ui.frame();
-    let toggle=ui.hits().rect_of(kn_ui::HitId(138)).unwrap();
+    let toggle=ui.hits().rect_of(TIPS_TOGGLE).unwrap();
     tap_ui(&mut ui,toggle.x+toggle.w as i32/2,toggle.y+toggle.h as i32/2);
     assert!(!ui.app().config.operation_tips);
     let _=ui.frame();
-    let toggle=ui.hits().rect_of(kn_ui::HitId(138)).unwrap();
+    let toggle=ui.hits().rect_of(TIPS_TOGGLE).unwrap();
     tap_ui(&mut ui,toggle.x+toggle.w as i32/2,toggle.y+toggle.h as i32/2);
     assert!(ui.app().config.operation_tips);
     assert!(ui.app().config.tips_seen.is_empty());
     assert!(ui.app().tips_later.is_empty());
+    ui.push(Box::new(pages::library::LibraryPage::discover()));
+    ui.settle(std::time::Duration::from_millis(300));
+    let _ = ui.frame();
+    assert_eq!(ui.app().tip_open, None);
+    let search = ui.hits().rect_of(kn_ui::HitId(20)).unwrap();
+    tap_ui(&mut ui, search.x + 10, search.y + 10);
+    let _ = ui.frame();
+    assert_eq!(ui.app().tip_open, None);
+    ui.push(Box::new(pages::cloud::CloudPage::root(pages::cloud::Mode::Wenku(String::new(), 0))));
+    let _ = ui.frame();
+    assert_eq!(ui.app().tip_open, None);
     drop(ui);std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1297,7 +1324,7 @@ fn shelf_defaults_to_all_books_and_supports_folder_switcher_and_creation() {
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 fn search_page_shows_persistent_bar_history_and_tap_outside_dismisses_keyboard() {
     let (root, mut ui) = modal_test_ui();
     ui.app().repo.store.push_search_history("异世界");
@@ -1326,7 +1353,7 @@ fn search_page_shows_persistent_bar_history_and_tap_outside_dismisses_keyboard()
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 fn reader_menu_exposes_quick_translation_and_bilingual_controls() {
     let (root, mut ui) = modal_test_ui();
     let key = model::NovelKey {
@@ -1733,7 +1760,7 @@ fn epub_groups_untitled_color_pages_and_reads_image_dimensions() {
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "android"))]
 fn local_books_lists_cached_epubs_only_and_deletes_single_book() {
     let (root, mut ui) = modal_test_ui();
     let store = ui.app().repo.store.clone();
@@ -1803,5 +1830,161 @@ fn downloaded_volume_matches_reader_preferences_and_real_files() {
     assert!(store.read_cache::<serde_json::Value>("epub-source", &key).is_some());
     epub::delete_cached(&store, &key).unwrap();
     assert!(store.read_cache::<serde_json::Value>("epub-source", &key).is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(any(windows, target_os = "android"))]
+fn offline_color_epub_uses_normal_reader_gestures() {
+    use std::time::Duration;
+    let (root, mut ui) = modal_test_ui();
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let jpg = include_bytes!("../../kn-render/tests/data/color.jpg");
+    let webp = include_bytes!("../../kn-render/tests/data/color.webp");
+    let as_page = |bytes: &[u8]| {
+        let image = kn_render::decode_color(bytes, None).unwrap().resize(700, 1100);
+        let mut png = Vec::new();
+        image.write_png(&mut png).unwrap();
+        png
+    };
+    let first_png = as_page(jpg);
+    let second_png = as_page(webp);
+    let entries: [(&str, &[u8]); 5] = [
+        ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+        ("book.opf", br#"<package><metadata><title>Color</title></metadata><manifest><item id="p" href="p.xhtml"/><item id="a" href="a.png"/><item id="b" href="b.png"/></manifest><spine><itemref idref="p"/></spine></package>"#),
+        ("p.xhtml", br#"<html><body><img src="a.png"/><img src="b.png"/><p>Normal text</p></body></html>"#),
+        ("a.png", &first_png),
+        ("b.png", &second_png),
+    ];
+    for (name, bytes) in entries {
+        zip.start_file(name, zip::write::FileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    let data = zip.finish().unwrap().into_inner();
+    let store = ui.app().repo.store.clone();
+    let key = epub::import(&store, &"gesture-fixture", &data, "test.epub").unwrap();
+    let doc = epub::document(&store, &key, "0").unwrap();
+    let mut count = 0;
+    for block in doc.blocks.iter().filter(|b| b.kind == kn_text::BlockKind::Image) {
+        let bitmap = ui.app().repo.image(&block.source_url, (400, 500)).unwrap();
+        assert!(bitmap.is_color());
+        count += 1;
+    }
+    assert_eq!(count, 2);
+    ui.push(Box::new(pages::reader::ReaderPage::new(key, "0".into())));
+    let draw = |ui: &mut kn_ui::Headless<Novelink>| {
+        ui.settle(Duration::from_secs(2));
+        ui.frame().0
+    };
+    let first = draw(&mut ui);
+    assert!(first.is_color());
+    assert!(ui.hits().rect_of(kn_ui::HitId(800_000)).is_none());
+    tap_ui(&mut ui, 300, 400);
+    let _ = draw(&mut ui);
+    assert!(ui.hits().rect_of(kn_ui::HitId(11)).is_some());
+    tap_ui(&mut ui, 300, 400);
+    let _ = draw(&mut ui);
+    tap_ui(&mut ui, 510, 400);
+    let second = draw(&mut ui);
+    assert!(second.is_color());
+    assert_ne!(first.rgb_row(400), second.rgb_row(400));
+    tap_ui(&mut ui, 90, 400);
+    let back = draw(&mut ui);
+    assert_eq!(first.rgb_row(400), back.rgb_row(400));
+    ui.input(&kn_platform::InputEvent::Gesture(kn_platform::Gesture {
+        kind: kn_platform::GestureKind::SwipeLeft, start: (520, 400), end: (100, 400), duration_ms: 150,
+    }));
+    let swiped = draw(&mut ui);
+    assert_eq!(second.rgb_row(400), swiped.rgb_row(400));
+    drop(ui);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// Android 单独运行每个用例可用 VmHWM 对比峰值。固定窗口使不同设备可比。
+#[cfg(target_os = "android")]
+fn report_peak_rss() {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        if let Some(line) = status.lines().find(|s| s.starts_with("VmHWM:")) {
+            println!("{line}");
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "android")]
+fn text_page_cache_stays_grayscale() {
+    let (root, mut ui) = offline_ui(1072, 1364);
+    let store = ui.app().repo.store.clone();
+    let text = (0..600).map(|i| format!("Paragraph {i}. An offline book for testing line breaks and paging.\n")).collect::<String>();
+    let book = epub::import(&store, &"plain-book", text.as_bytes(), "read.txt").unwrap();
+    ui.push(Box::new(pages::reader::ReaderPage::new(book, "0".into())));
+    let mut previous = None;
+    for _ in 0..10 {
+        ui.settle(std::time::Duration::from_secs(2));
+        let frame = ui.frame().0;
+        assert!(!frame.is_color());
+        if let Some(old) = previous {
+            assert!(frame.diff_bbox(&old).is_some(), "text page did not advance");
+        }
+        previous = Some(frame);
+        tap_ui(&mut ui, 960, 700);
+    }
+    report_peak_rss();
+    drop(ui);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "android")]
+fn grid_pages_load_only_visible_cached_covers() {
+    let (root, mut ui) = offline_ui(1072, 1364);
+    let store = ui.app().repo.store.clone();
+    let username = ui.app().repo.api.username();
+    let mut png = Vec::new();
+    kn_render::decode_color(include_bytes!("../../kn-render/tests/data/color.jpg"), None)
+        .unwrap().resize(400, 600).write_png(&mut png).unwrap();
+    for page in 0..10 {
+        let mut items = Vec::new();
+        for column in 0..6 {
+            let id = format!("book-{page}-{column}");
+            let url = format!("https://example.invalid/{id}.png");
+            let path = store.cache_path("images", &url).with_extension("img");
+            crate::store::atomic_write(&path, &png, false).unwrap();
+            items.push(serde_json::json!({"id":id, "titleZh":id, "cover":url}));
+        }
+        if page == 9 {
+            items.truncate(2);
+            items[1]["cover"] = serde_json::Value::Null;
+        }
+        for size in [5, 6] {
+            let path = format!("wenku?page={page}&pageSize={size}&level=0&query=");
+            store.write_cache("cloud", &(&path, &username), &serde_json::json!({"items":items, "pageNumber":10})).unwrap();
+        }
+    }
+    ui.push(Box::new(pages::cloud::CloudPage::root(pages::cloud::Mode::Wenku(String::new(), 0))));
+    let click = |ui: &mut kn_ui::Headless<Novelink>, id| {
+        let r = ui.hits().rect_of(kn_ui::HitId(id)).unwrap();
+        tap_ui(ui, r.x + r.w as i32 / 2, r.y + r.h as i32 / 2);
+    };
+    let wait = std::time::Duration::from_secs(2);
+    ui.settle(wait);
+    let _ = ui.frame();
+    click(&mut ui, 13);
+    for page in 0..10 {
+        ui.settle(wait);
+        let _ = ui.frame();
+        ui.settle(wait);
+        assert!(ui.frame().0.is_color());
+        let count = if page == 9 { 2 } else { 6 };
+        for i in 0..count {
+            assert!(ui.hits().rect_of(kn_ui::HitId(200 + i)).is_some());
+        }
+        assert!(ui.hits().rect_of(kn_ui::HitId(200 + count)).is_none());
+        if page < 9 {
+            click(&mut ui, 3);
+        }
+    }
+    report_peak_rss();
+    drop(ui);
     std::fs::remove_dir_all(root).unwrap();
 }

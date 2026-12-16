@@ -153,7 +153,7 @@ impl CloudPage {
         let cell = w / 3;
         let y = m.header_h() + gap;
         let actions = match self.mode {
-            Mode::Wenku(..) => ["搜索", "分级", "刷新"],
+            Mode::Wenku(..) => ["搜索", "分类", "视图"],
             Mode::WenkuBook(..) => ["云收藏", "书籍评论", "刷新"],
             Mode::Folders(..) => ["Web/文库", "新建收藏夹", "刷新"],
             Mode::History => ["暂停/恢复", "清空历史", "刷新"],
@@ -197,112 +197,31 @@ impl CloudPage {
             } else {
                 y
             }
-        } else if matches!(self.mode, Mode::Wenku(..)) && self.searching {
-            let level = if let Mode::Wenku(_, l) = self.mode {
-                l as usize
-            } else {
-                0
-            };
-            let q = if let Mode::Wenku(q, _) = &self.mode {
-                q.as_str()
-            } else {
-                ""
-            };
-            if !self.editing {
-                let inner_w = w - 2 * m.margin;
-                let cell_gap = m.margin / 3;
-                let level_w = (inner_w as f32 * 0.34).round() as u32;
-                let bar_w = inner_w.saturating_sub(level_w + cell_gap);
-                search_bar(
-                    cx,
-                    frame,
-                    Rect::new(m.margin as i32, y as i32, bar_w, m.touch),
-                    q,
-                    "点按输入文库关键词",
-                    10,
-                    29,
-                );
-                select_button(
-                    cx,
-                    frame,
-                    Rect::new(
-                        (m.margin + bar_w + cell_gap) as i32,
-                        y as i32,
-                        level_w,
-                        m.touch,
-                    ),
-                    WENKU_LEVELS[level.min(6)],
-                    11,
-                    !self.loading,
-                );
-                y + m.touch + gap
-            } else {
-                select_button(
-                    cx,
-                    frame,
+        } else if let Mode::Wenku(q, level) = &self.mode {
+            let mut bar_y = y;
+            if !self.searching {
+                let mut ink = Ink {
+                    fonts: cx.fonts,
+                    glyphs: cx.glyphs,
+                    chain: &cx.app.ui_fonts,
+                };
+                widgets::segmented(
+                    &mut ink, frame, cx.hits, &cx.theme, &m,
                     Rect::new(m.margin as i32, y as i32, w - 2 * m.margin, m.touch),
-                    &format!("分级：{}", WENKU_LEVELS[level.min(6)]),
-                    11,
-                    !self.loading,
+                    &["Web小说", "文库小说", "排行"], 1, 60_000,
                 );
-                y + m.touch + gap
+                bar_y += m.touch + gap / 2;
             }
-        } else if matches!(self.mode, Mode::Wenku(..)) {
-            let level = if let Mode::Wenku(_, l) = self.mode {
-                l as usize
+            if self.editing {
+                let current = WENKU_LEVELS[(*level as usize).min(WENKU_LEVELS.len() - 1)];
+                select_button(
+                    cx, frame, Rect::new(m.margin as i32, bar_y as i32, w - 2 * m.margin, m.touch),
+                    &format!("分类：{current}"), 11, !self.loading,
+                );
             } else {
-                0
-            };
-            let q = if let Mode::Wenku(q, _) = &self.mode {
-                q.as_str()
-            } else {
-                ""
-            };
-            let mut ink = Ink {
-                fonts: cx.fonts,
-                glyphs: cx.glyphs,
-                chain: &cx.app.ui_fonts,
-            };
-            widgets::segmented(
-                &mut ink,
-                frame,
-                cx.hits,
-                &cx.theme,
-                &m,
-                Rect::new(m.margin as i32, y as i32, w - 2 * m.margin, m.touch),
-                &["Web小说", "文库小说", "排行"],
-                1,
-                60_000,
-            );
-            let y2 = y + m.touch + gap / 2;
-            let bar_h = m.touch;
-            let inner_w = w - 2 * m.margin;
-            let cell_gap = m.margin / 3;
-            let level_w = (inner_w as f32 * 0.34).round() as u32;
-            let bar_w = inner_w.saturating_sub(level_w + cell_gap);
-            search_bar(
-                cx,
-                frame,
-                Rect::new(m.margin as i32, y2 as i32, bar_w, bar_h),
-                q,
-                "搜索文库小说…",
-                10,
-                29,
-            );
-            select_button(
-                cx,
-                frame,
-                Rect::new(
-                    (m.margin + bar_w + cell_gap) as i32,
-                    y2 as i32,
-                    level_w,
-                    bar_h,
-                ),
-                WENKU_LEVELS[level.min(6)],
-                11,
-                !self.loading,
-            );
-            y2 + bar_h + gap
+                discover_toolbar(cx, frame, bar_y, q, true, self.loading);
+            }
+            bar_y + m.touch + gap
         } else if matches!(self.mode, Mode::Comments(..)) {
             button(
                 cx,
@@ -460,10 +379,19 @@ impl CloudPage {
             );
         }
         if !self.editing {
+            let grid = if matches!(self.mode, Mode::Wenku(..)) {
+                self.wenku_layout(cx).1
+            } else {
+                None
+            };
             for (i, item) in self.items.iter().skip(offset).take(self.rows).enumerate() {
-                let rect = Rect::new(0, (list_top + i as u32 * row_height) as i32, w, row_height);
-                if !item.cover.is_empty() {
-                    let size = kn_ui::widgets::cover_slot(&m, rect);
+                let (rect, size) = if let Some(layout) = grid {
+                    layout.cell(i)
+                } else {
+                    let r = Rect::new(0, (list_top + i as u32 * row_height) as i32, w, row_height);
+                    (r, widgets::cover_slot(&m, r))
+                };
+                if !item.cover.is_empty() || grid.is_some() {
                     let cover_key = format!("{}:{}x{}", item.cover, size.w, size.h);
                     if !self.covers.contains_key(&cover_key) {
                         self.covers.insert(cover_key.clone(), None);
@@ -484,6 +412,12 @@ impl CloudPage {
                         glyphs: cx.glyphs,
                         chain: &cx.app.ui_fonts,
                     };
+                    if let Some(layout) = grid {
+                        let cover = self.covers.get(&cover_key).and_then(Option::as_ref);
+                        layout.draw(&mut ink, frame, &cx.theme, rect, size, cover, &item.title);
+                        cx.hits.add(HitId(200 + i as u32), rect);
+                        continue;
+                    }
                     kn_ui::widgets::list_row_cover_badged(
                         &mut ink,
                         frame,
@@ -649,8 +583,32 @@ impl CloudPage {
                 if self.searching { "搜索" } else { "确定" },
             );
         }
-        if let Some((tip, when)) = self.active_tip() {
-            super::tips::show(cx, frame, tip, when);
+    }
+}
+
+impl CoverGrid {
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        self, ink: &mut Ink, frame: &mut Bitmap, theme: &kn_ui::Theme,
+        cell: Rect, slot: Rect, image: Option<&Bitmap>, title: &str,
+    ) {
+        if let Some(image) = image {
+            let x = slot.x + slot.w.saturating_sub(image.width()) as i32 / 2;
+            let y = slot.y + slot.h.saturating_sub(image.height()) as i32 / 2;
+            frame.blit(image, image.bounds(), x, y);
+        } else {
+            frame.stroke_rect(slot, 2, theme.mid);
+        }
+        let size = (self.line as f32 / 1.25).floor();
+        let lines = widgets::wrap(ink, title, size, cell.w as f32);
+        let y = slot.bottom() + self.gap as i32;
+        for (i, text) in lines.iter().take(2).enumerate() {
+            let area = Rect::new(cell.x, y + i as i32 * self.line as i32, cell.w, self.line);
+            let mut line = text.clone();
+            if i == 1 && lines.len() > 2 {
+                line.push('…');
+            }
+            ink.text_centered(frame, area, &line, size, theme.foreground);
         }
     }
 }

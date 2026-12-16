@@ -39,9 +39,7 @@ for %%i in ("%APP_HOME%") do set APP_HOME=%%~fi
 set DEFAULT_JVM_OPTS="-Xmx64m" "-Xms64m"
 
 @rem --- Novelink local override -------------------------------------------------
-@rem 本机的 JDK 21 没有放进 PATH，也没有全局 JAVA_HOME。为了做到「直接敲 gradlew.bat
-@rem 就能构建」，这里在 JAVA_HOME 为空时回落到固定的本机路径（可按需改这里）。
-@rem 如果外部已经设置了 JAVA_HOME，就完全不干预。
+@rem Use the local JDK 21 fallback only when JAVA_HOME is not set.
 if not defined JAVA_HOME set "JAVA_HOME=D:\jdk21\jdk-21.0.13.1+2"
 if not exist "%JAVA_HOME%\bin\java.exe" set "JAVA_HOME="
 @rem ---------------------------------------------------------------------------

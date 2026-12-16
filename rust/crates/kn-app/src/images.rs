@@ -11,9 +11,8 @@ impl CachedImage {
     pub fn decode(
         &self,
         size: Option<(u32, u32)>,
-        budget: kn_render::image::ImageBudget,
     ) -> Result<kn_render::Bitmap, kn_render::ImageError> {
-        let result = kn_render::image::decode_gray_with_budget(&self.bytes, size, budget);
+        let result = kn_render::image::decode_color(&self.bytes, size);
         if let Err(err) = &result {
             let corrupt = match err {
                 kn_render::ImageError::Decode(_) => true,
@@ -106,8 +105,7 @@ pub fn spawn_fit<M: std::any::Any + Send>(
 ) {
     spawn(cx, repo, url, move |bytes| {
         finish(bytes.and_then(|b| {
-            b.decode(Some(size), kn_render::image::ImageBudget::Normal)
-                .map(|b| b.fit_within(size.0, size.1).dithered())
+            b.decode(Some(size))
                 .map_err(|e| e.to_string())
         }))
     });

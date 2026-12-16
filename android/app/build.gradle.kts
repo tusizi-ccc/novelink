@@ -44,7 +44,7 @@ android {
         applicationId = "cc.novelia.novelink"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
+        versionCode = 3
         versionName = appVersion
 
         // 只打包这两条 ABI；Rust 侧目前也只编这两个 target。

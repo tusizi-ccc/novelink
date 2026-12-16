@@ -1,6 +1,6 @@
 # Novelink Android 外壳（Kotlin + Gradle）
 
-应用版本 **beta0.0.2**（包名 `cc.novelia.novelink`）。
+应用版本 **beta0.0.3**（包名 `cc.novelia.novelink`）。
 
 纯原生 Android 外壳：**只有 Android 框架 API**，没有 Compose / AppCompat / Material / 任何第三方依赖。
 Rust 核心 `libnovelink_core.so` 由 Rust 侧单独编译，这里只负责搬进 `jniLibs` 并打包。

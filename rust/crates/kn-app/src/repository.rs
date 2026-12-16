@@ -168,28 +168,18 @@ impl Repository {
             self.api.chapter(key, id)
         })
     }
-    pub fn image_bytes(&self,url:&str)->Result<Vec<u8>,String> {
-        if url.starts_with("epub://") { return crate::epub::image(&self.store,url); }
-        let path=self.store.cache_path("images",&url).with_extension("img");
-        if let Ok(bytes)=std::fs::read(&path) {return Ok(bytes);}
-        if self.offline {return Err("插图未缓存".into());}
-        let bytes=self.api.image(url)?;
-        crate::store::atomic_write(&path,&bytes,false).map_err(|e|e.to_string())?;
-        Ok(bytes)
-    }
     pub fn image(&self, url: &str, size: (u32, u32)) -> Result<kn_render::Bitmap, String> {
         if url.starts_with("epub://") {
-            return kn_render::image::decode_gray(
+            return kn_render::image::decode_color(
                 &crate::epub::image(&self.store, url)?,
                 Some(size),
             )
-            .map(|b| b.fit_within(size.0, size.1))
             .map_err(|e| e.to_string());
         }
         let path = self.store.cache_path("images", &url).with_extension("img");
         if let Ok(bytes) = std::fs::read(&path) {
-            if let Ok(bitmap) = kn_render::image::decode_gray(&bytes, Some(size)) {
-                return Ok(bitmap.fit_within(size.0, size.1));
+            if let Ok(bitmap) = kn_render::image::decode_color(&bytes, Some(size)) {
+                return Ok(bitmap);
             }
             let _ = std::fs::remove_file(&path);
         }
@@ -198,10 +188,10 @@ impl Repository {
         }
         let bytes = self.api.image(url)?;
         let bitmap =
-            kn_render::image::decode_gray(&bytes, Some(size)).map_err(|e| e.to_string())?;
+            kn_render::image::decode_color(&bytes, Some(size)).map_err(|e| e.to_string())?;
         if let Err(e) = crate::store::atomic_write(&path, &bytes, false) {
             log::warn!("[cache] {e}");
         }
-        Ok(bitmap.fit_within(size.0, size.1))
+        Ok(bitmap)
     }
 }

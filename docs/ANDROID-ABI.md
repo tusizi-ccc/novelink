@@ -80,7 +80,8 @@ object NovelinkBridge {
 API 24–29 使用普通非全屏窗口与 adjustResize，API 30 以上用 WindowInsets 对系统栏、挖孔和 IME 取各边最大值。
 
 1. Kotlin 创建 `Bitmap.createBitmap(w, h, ARGB_8888)` 交给 `nativeSetBitmap`。
-2. Rust 用 `AndroidBitmap_lockPixels` 直接写 ARGB（灰度 v → `0xFF000000 | v<<16 | v<<8 | v`）。
+2. Rust 用 `AndroidBitmap_lockPixels` 写入 RGBA_8888 像素。彩色封面和插图保留 RGB，透明部分先合成到白底。纯灰度像素 v 写作 `[v, v, v, 255]`。黑白屏的最终灰阶由 Android 和设备处理。
+   渲染器仅在出现彩色内容时分配 RGB 通道。局部差分比较三个通道，等亮异色的替换也会触发更新。
 3. 每帧只锁定一次 Bitmap，按实际 stride 写入变化区域。解锁后调用 `NovelinkBridge.requestRender()`；`NovelinkView.onDraw` 把该 Bitmap
    画满 View（硬件加速或软件均可，保持 `isFilterBitmap = false`）。
 
