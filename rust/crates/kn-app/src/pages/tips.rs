@@ -24,7 +24,7 @@ pub struct Tip {
 pub const SHELF: Tip = Tip {
     key: "shelf",
     title: "书架",
-    lines: &["长按书籍可移动到其他收藏夹或移出。本地书籍在「我的 → 本地书籍」。"],
+    lines: &["文库作品下载后自动入架。已收藏的标为「收藏」，未收藏的标为「本地」。"],
 };
 
 pub const READER: Tip = Tip {

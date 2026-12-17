@@ -1,3 +1,4 @@
+mod bibliography;
 pub mod book;
 pub mod bookmarks;
 pub mod choice;
@@ -17,6 +18,7 @@ pub mod stats;
 pub mod storage;
 pub mod text;
 pub mod update;
+mod volumes;
 
 use crate::Novelink;
 use kn_platform::{GestureKind, InputEvent};

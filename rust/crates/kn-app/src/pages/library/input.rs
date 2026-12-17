@@ -256,6 +256,15 @@ impl LibraryPage {
                             self.pending_action.take()
                         {
                             let section = if book.wenku_id.is_some() { "wenku" } else { "web" };
+                            if let Some(id) = &book.wenku_id {
+                                let local = book.local_read.is_some();
+                                if (local && n == 0) || (!local && n == 2) {
+                                    return Transition::Push(Box::new(volumes::Manager::new(id.clone(), local)));
+                                }
+                                if local { cx.request_redraw(); return Transition::None; }
+                            }
+                            let info = self.credits.get(&book.key, &book.info);
+                            let folder = self.folder_id(&book, &info).map(str::to_owned);
                             if n == 0 {
                                 let mut names = Vec::new();
                                 self.folder_pick_ids.clear();
@@ -263,7 +272,7 @@ impl LibraryPage {
                                     if let (Some(id), Some(title)) =
                                         (f["id"].as_str(), f["title"].as_str())
                                     {
-                                        if id != self.active_folder {
+                                        if Some(id) != folder.as_deref() {
                                             self.folder_pick_ids
                                                 .push((id.to_owned(), title.to_owned()));
                                             names.push(title.to_owned());
@@ -281,10 +290,10 @@ impl LibraryPage {
                                     ));
                                 }
                             } else if n == 1 {
-                                let folder = if self.active_folder == "all" {
-                                    "default"
-                                } else {
-                                    self.active_folder.as_str()
+                                let Some(folder) = folder.as_deref() else {
+                                    cx.toast("尚未获取收藏夹，请稍后重试");
+                                    cx.request_redraw();
+                                    return Transition::None;
                                 };
                                 let path = if let Some(id) = &book.wenku_id {
                                     format!(
@@ -545,7 +554,7 @@ impl LibraryPage {
                             }
                             if !self.history && !self.local {
                                 if let Some(book) =
-                                    self.favored_items.get((id.0 - 200) as usize).cloned()
+                                    self.favored_items.get(self.book_offset() + (id.0 - 200) as usize).cloned()
                                 {
                                     self.pending_action =
                                         Some(PendingFolderAction::MoveBook { book: book.clone() });
@@ -553,7 +562,11 @@ impl LibraryPage {
                                         68,
                                         choice::Choice::new(
                                             &book.title,
-                                            ["移到其他收藏夹", "移出收藏", "取消"],
+                                            if book.local_read.is_some() {
+                                                vec!["本地文件管理", "取消"]
+                                            } else if book.wenku_id.is_some() {
+                                                vec!["移到其他收藏夹", "移出收藏", "本地文件管理", "取消"]
+                                            } else { vec!["移到其他收藏夹", "移出收藏", "取消"] },
                                             None,
                                         ),
                                     ));
@@ -698,12 +711,6 @@ impl LibraryPage {
             }
             Some(30) if !self.local => return Transition::Push(Box::new(Self::local_books())),
             Some(1) if self.local => return Transition::Back,
-            Some(60) if !cx.app.repo.api.signed_in() => {
-                return Transition::Push(Box::new(login::LoginPage::new()))
-            }
-            Some(61) if !cx.app.repo.api.signed_in() => {
-                return Transition::Push(Box::new(login::LoginPage::new()))
-            }
             Some(64) => return Transition::Push(Box::new(login::LoginPage::new())),
             Some(60) if !self.history && self.shelf_source != 1 => {
                 self.shelf_source = 1;
@@ -818,7 +825,7 @@ impl LibraryPage {
             }
             Some(2) if self.page > 0 && !self.loading => {
                 self.page -= 1;
-                if self.folder_view {
+                if self.folder_view || self.combined {
                     cx.request_redraw();
                 } else {
                     self.load(cx, false);
@@ -826,7 +833,7 @@ impl LibraryPage {
             }
             Some(3) if self.page + 1 < self.pages && !self.loading => {
                 self.page += 1;
-                if self.folder_view {
+                if self.folder_view || self.combined {
                     cx.request_redraw();
                 } else {
                     self.load(cx, false);
@@ -860,7 +867,10 @@ impl LibraryPage {
                         }
                     }
                 } else if !self.history && !self.local {
-                    if let Some(book) = self.favored_items.get(i) {
+                    if let Some(book) = self.favored_items.get(self.book_offset()+i) {
+                        if let Some((key,chapter)) = &book.local_read {
+                            return Transition::Push(Box::new(reader::ReaderPage::new(key.clone(),chapter.clone())));
+                        }
                         if let Some(id) = &book.wenku_id {
                             return Transition::Push(Box::new(cloud::CloudPage::new(
                                 cloud::Mode::WenkuBook(id.clone()),

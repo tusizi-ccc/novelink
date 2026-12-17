@@ -199,9 +199,10 @@ pub(super) fn fetch(
                 .ok_or("收藏夹响应格式无效")?
             {
                 items.push(Item {
+                    info: Default::default(),
                     badge: String::new(),
                     title: string(f, "title"),
-                    subtitle: "收藏夹 · 长按管理".into(),
+                    subtitle: "收藏夹".into(),
                     action: Action::Folder(string(f, "id")),
                     cover: String::new(),
                 });
@@ -209,6 +210,7 @@ pub(super) fn fetch(
         }
         Mode::WenkuBook(id) => {
             items.push(Item {
+                info: Default::default(),
                 badge: String::new(),
                 title: "简介与书籍信息".into(),
                 subtitle: string(&v, "introduction"),
@@ -219,6 +221,7 @@ pub(super) fn fetch(
                 if let Some(name) = vol.as_str() {
                     let cached = has_local_volume(&repo.store, config, id, name, true);
                     items.push(Item {
+                        info: Default::default(),
                         badge: String::new(),
                         title: name.into(),
                         subtitle: if cached {
@@ -235,6 +238,7 @@ pub(super) fn fetch(
                 let name = string(vol, "volumeId");
                 let cached = has_local_volume(&repo.store, config, id, &name, false);
                 items.push(Item {
+                    info: Default::default(),
                     badge: String::new(),
                     title: name.clone(),
                     subtitle: format!(
@@ -258,6 +262,7 @@ pub(super) fn fetch(
                 .max(1) as usize;
             for c in v["items"].as_array().ok_or("评论响应格式无效")? {
                 items.push(Item {
+                    info: Default::default(),
                     badge: String::new(),
                     title: format!(
                         "{} · {} 回复",
@@ -369,6 +374,7 @@ pub(super) fn fetch(
                     }
                 }
                 items.push(Item {
+                    info: bibliography::Info::from(b),
                     badge,
                     title: title(b),
                     subtitle,

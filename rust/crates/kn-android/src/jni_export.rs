@@ -316,7 +316,9 @@ pub extern "system" fn Java_cc_novelia_novelink_NovelinkNative_nativeImeVisible(
 ) {
     guard("nativeImeVisible", (), || {
         let visible = visible != JNI_FALSE;
-        IME_VISIBLE.store(visible, Ordering::SeqCst);
+        if IME_VISIBLE.swap(visible, Ordering::SeqCst) && !visible {
+            kn_platform::android::runtime::push_input(InputEvent::ImeHidden);
+        }
         IME_HEIGHT.store(height_px.max(0) as u32, Ordering::SeqCst);
         kn_platform::wake();
     })

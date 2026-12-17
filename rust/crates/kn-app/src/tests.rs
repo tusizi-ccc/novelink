@@ -1988,3 +1988,109 @@ fn grid_pages_load_only_visible_cached_covers() {
     drop(ui);
     std::fs::remove_dir_all(root).unwrap();
 }
+#[cfg(any(windows, target_os = "android"))]
+mod beta004 {
+    use super::*;
+    use kn_platform::{InputEvent, Gesture, GestureKind};
+    use kn_ui::{Headless, HitId};
+    use serde_json::json;
+
+    fn render(ui: &mut Headless<Novelink>) {
+        ui.settle(std::time::Duration::from_millis(600));
+        let _ = ui.frame();
+    }
+
+    fn press(ui: &mut Headless<Novelink>, id: u32, long: bool) {
+        render(ui);
+        let rect = ui.hits().rect_of(HitId(id)).unwrap_or_else(|| panic!("missing control {id}"));
+        let pos = (rect.x + rect.w as i32 / 2, rect.y + rect.h as i32 / 2);
+        ui.input(&InputEvent::Gesture(Gesture {
+            kind: if long { GestureKind::Long } else { GestureKind::Tap },
+            start: pos, end: pos, duration_ms: if long { 800 } else { 60 },
+        }));
+        render(ui);
+    }
+
+    #[test]
+    fn network_ime_hide_and_direct_switch_persist_fields() {
+        let (root, mut ui) = offline_ui(1072,1364);
+        let page = pages::settings::SettingsPage::new(ui.app());
+        ui.push(Box::new(page));
+        press(&mut ui,13,false);
+        press(&mut ui,106,false);
+        let url = "https://proxy.example.com";
+        ui.input(&InputEvent::Editor(kn_platform::EditorText::new(url,url.len())));
+        press(&mut ui,110,false);
+        assert_eq!(ui.app().config.gateway_url,url);
+        let key = "example-test-key-only";
+        ui.input(&InputEvent::Editor(kn_platform::EditorText::new(key,key.len())));
+        ui.input(&InputEvent::ImeHidden);
+        render(&mut ui);
+        assert_eq!(ui.app().config.gateway_key,key);
+        press(&mut ui,106,false);
+        press(&mut ui,10,false);
+        assert!(ui.hits().rect_of(HitId(101)).is_some());
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn volume(store:&store::Store, id:&str, name:&str) -> model::NovelKey {
+        let key=epub::import(store,&(id,name),&synthetic_epub(),name).unwrap();
+        store.write_cache("epub-source",&key,&json!({"novel":id,"volume":name,"human":true})).unwrap();
+        key
+    }
+
+    #[test]
+    fn uncollected_volumes_group_delete_cancel_and_disappear() {
+        let (root,mut ui)=offline_ui(1072,1364);
+        let store=ui.app().repo.store.clone();
+        let a=volume(&store,"a","1.epub");
+        let b=volume(&store,"a","2.epub");
+        store.write_cache("cloud",&("wenku/a",""),&json!({"titleZh":"A","volumeZh":["1.epub","2.epub","3.epub"]})).unwrap();
+        ui.push(Box::new(pages::library::LibraryPage::shelf()));
+        press(&mut ui,61,false);
+        assert!(ui.hits().rect_of(HitId(201)).is_none());
+        press(&mut ui,200,true);
+        press(&mut ui,710000,false);
+        assert!(ui.hits().rect_of(HitId(202)).is_some());
+        press(&mut ui,200,false);
+        press(&mut ui,710001,false);
+        press(&mut ui,710001,false);
+        assert!(!epub::file(&store,&a).exists());
+        assert!(epub::file(&store,&b).exists());
+        for confirm in [0,1] {
+            press(&mut ui,201,false);
+            press(&mut ui,710001,false);
+            press(&mut ui,710000+confirm,false);
+            assert_eq!(epub::file(&store,&b).exists(),confirm==0);
+        }
+        press(&mut ui,1,false);
+        assert!(ui.hits().rect_of(HitId(200)).is_none());
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn collected_wenku_offers_management_without_local_files() {
+        let (root,mut ui)=offline_ui(1072,1364);
+        let store=ui.app().repo.store.clone();
+        {
+            let mut session=ui.app().repo.api.session.lock().unwrap();
+            session.token="fake".into();
+            session.username="tester".into();
+        }
+        let _b=volume(&store,"b","1.epub");
+        store.write_cache("cloud",&("wenku-all-v1","tester","update"),
+            &json!({"items":[{"id":"a","title":"Cloud A"},{"id":"b","title":"Cloud B"}]})).unwrap();
+        store.write_cache("cloud",&("wenku/a","tester"),&json!({"volumeZh":["1.epub"]})).unwrap();
+        ui.push(Box::new(pages::library::LibraryPage::shelf()));
+        press(&mut ui,61,false);
+        assert!(ui.hits().rect_of(HitId(201)).is_some());
+        assert!(ui.hits().rect_of(HitId(202)).is_none());
+        press(&mut ui,200,true);
+        press(&mut ui,710002,false);
+        assert!(ui.hits().rect_of(HitId(200)).is_some());
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

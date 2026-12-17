@@ -533,60 +533,22 @@ impl CloudPage {
                             self.generation += 1;
                             let generation = self.generation;
                             self.loading = true;
-                            self.download_progress = Some(0.0);
+                            self.download_progress = Some(0);
                             self.notice = "正在连接并下载 EPUB…".into();
                             let repo = cx.app.repo.clone();
                             let config = cx.app.config.clone();
                             let poster = cx.page_poster();
                             cx.spawn(move || {
-                                let mut last = std::time::Instant::now()
-                                    .checked_sub(std::time::Duration::from_secs(1))
-                                    .unwrap_or_else(std::time::Instant::now);
+                                let mut last = 0;
                                 EpubResult(open_volume_with_progress(
                                     &repo,
                                     &config,
                                     &n,
                                     &v,
                                     human,
-                                    |stage| match stage {
-                                        DownloadStage::Downloading { received, total } => {
-                                            if last.elapsed()
-                                                >= std::time::Duration::from_millis(350)
-                                            {
-                                                last = std::time::Instant::now();
-                                                let (msg, ratio) = match total {
-                                                    Some(t) if t > 0 => (
-                                                        format!(
-                                                            "正在下载 EPUB… {}% ({:.1} / {:.1} MB)",
-                                                            (received as u64 * 100 / t as u64)
-                                                                .min(100),
-                                                            received as f64 / 1_048_576.0,
-                                                            t as f64 / 1_048_576.0,
-                                                        ),
-                                                        Some(
-                                                            (received as f32 / t as f32)
-                                                                .clamp(0.0, 1.0),
-                                                        ),
-                                                    ),
-                                                    _ => (
-                                                        format!(
-                                                            "正在下载 EPUB… {:.1} MB",
-                                                            received as f64 / 1_048_576.0
-                                                        ),
-                                                        None,
-                                                    ),
-                                                };
-                                                poster.post(EpubProgress(generation, msg, ratio));
-                                            }
-                                        }
-                                        DownloadStage::Parsing => {
-                                            poster.post(EpubProgress(
-                                                generation,
-                                                "下载完成，正在解析 EPUB 目录…".into(),
-                                                Some(1.0),
-                                            ));
-                                        }
-                                    },
+                                    |stage| volumes::advance(&mut last, stage, |step| {
+                                        poster.post(EpubProgress(generation, step));
+                                    }),
                                 ))
                             });
                         }

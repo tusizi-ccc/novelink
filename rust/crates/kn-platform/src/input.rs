@@ -47,6 +47,7 @@ pub enum InputEvent {
     Touch { action: TouchAction, x: f32, y: f32, time_ms: i64 },
     Key { code: KeyCode, pressed: bool },
     /// 系统输入法提交的完整文本与光标（替换语义）
+    ImeHidden,
     Editor(EditorText),
     /// 系统输入法上的功能键
     EditorKey(EditorKey),

@@ -63,17 +63,16 @@ impl CloudPage {
                     if !published.is_empty() {
                         meta.insert(1, format!("最新出版于 {}", &published[..10]));
                     }
-                    let volumes_label = format!("选卷 ({volumes})");
                     let favored_label = if v["favored"].as_str().is_some() {
                         "移出收藏"
                     } else {
-                        "加入书架"
+                        "加入收藏"
                     };
                     let mut actions: Vec<(&str, u32, bool)> = Vec::new();
                     if self.wenku_resume.is_some() {
                         actions.push(("继续阅读", 42, !self.loading));
                     }
-                    actions.push((&volumes_label, 40, !self.loading));
+                    actions.push(("选卷阅读", 40, !self.loading));
                     actions.push((favored_label, 10, !self.loading));
                     actions.push(("评论", 11, !self.loading));
                     detail::render(
@@ -140,7 +139,7 @@ impl CloudPage {
                 cx,
                 frame,
                 if self.book_catalog && matches!(self.mode, Mode::WenkuBook(_)) {
-                    "选择卷数"
+                    "选卷阅读"
                 } else {
                     self.name()
                 },
@@ -179,19 +178,8 @@ impl CloudPage {
                     },
                     true,
                 );
-                if let Some(ratio) = self.download_progress {
-                    let bar_h = (8.0 * m.scale).round().max(6.0) as u32;
-                    widgets::progress_bar(
-                        frame,
-                        &cx.theme,
-                        Rect::new(
-                            m.margin as i32,
-                            (y + text_h + 4) as i32,
-                            w - 2 * m.margin,
-                            bar_h,
-                        ),
-                        ratio,
-                    );
+                if let Some(step) = self.download_progress {
+                    volumes::cells(cx, frame, y + text_h, m.touch.saturating_sub(text_h), step);
                 }
                 y + m.touch
             } else {
@@ -384,7 +372,15 @@ impl CloudPage {
             } else {
                 None
             };
-            for (i, item) in self.items.iter().skip(offset).take(self.rows).enumerate() {
+            let listed = matches!(self.mode,Mode::Wenku(..)) && grid.is_none();
+            let visible = self.items.iter().skip(offset).take(self.rows);
+            if listed {
+                self.credits.rows(cx,visible.clone().filter_map(|item|match &item.action {
+                    Action::Wenku(id)=>Some((NovelKey{provider_id:"wenku".into(),novel_id:id.clone()},item.info.clone(),false)),
+                    _=>None
+                }).collect());
+            } else { self.credits.clear(); }
+            for (i, item) in visible.enumerate() {
                 let (rect, size) = if let Some(layout) = grid {
                     layout.cell(i)
                 } else {
@@ -418,6 +414,15 @@ impl CloudPage {
                         cx.hits.add(HitId(200 + i as u32), rect);
                         continue;
                     }
+                    let info;
+                    let (source,author)=match &item.action {
+                        Action::Wenku(id) if listed=>{
+                            let key=NovelKey{provider_id:"wenku".into(),novel_id:id.clone()};
+                            info=self.credits.get(&key,&item.info);
+                            (info.imprint(),info.byline())
+                        }
+                        _=>(item.subtitle.as_str(),""),
+                    };
                     kn_ui::widgets::list_row_cover_badged(
                         &mut ink,
                         frame,
@@ -427,8 +432,8 @@ impl CloudPage {
                         self.covers.get(&cover_key).and_then(|b| b.as_ref()),
                         &item.badge,
                         &item.title,
-                        &item.subtitle,
-                        "",
+                        source,
+                        author,
                     );
                     cx.hits.add(kn_ui::HitId(200 + i as u32), rect).long_press();
                 } else if matches!(self.mode, Mode::Comments(..)) {
@@ -471,37 +476,11 @@ impl CloudPage {
                     );
                     cx.hits.add(HitId(200 + i as u32), rect);
                 } else {
-                    let mut title = item.title.as_str();
-                    let abbreviated;
-                    if volume_catalog {
-                        // Keep the volume number at the end of long file names visible.
-                        title = title.strip_suffix(".epub").or_else(|| title.strip_suffix(".EPUB")).unwrap_or(title);
-                        // Site file names commonly end with the author and illustrator.
-                        if let Some((name, credits)) = title.rsplit_once(" - ") {
-                            if credits.contains(" & ") && !name.is_empty() {
-                                title = name;
-                            }
-                        }
-                        let ink = Ink {
-                            fonts: cx.fonts,
-                            glyphs: cx.glyphs,
-                            chain: &cx.app.ui_fonts,
-                        };
-                        let width = w.saturating_sub(2 * m.margin) as f32;
-                        if ink.width(title, m.body) > width {
-                            let mut tail = "";
-                            for (start, _) in title.char_indices().rev().take(14) {
-                                let suffix = &title[start..];
-                                if ink.width(suffix, m.body) > width * 0.40 {
-                                    break;
-                                }
-                                tail = suffix;
-                            }
-                            let prefix = ink.fit(title, m.body, width - ink.width(tail, m.body) - 2.0);
-                            abbreviated = format!("{prefix}{tail}");
-                            title = &abbreviated;
-                        }
-                    }
+                    let short;
+                    let title = if volume_catalog {
+                        short = volumes::volume_title(cx,&item.title,"");
+                        short.as_str()
+                    } else {item.title.as_str()};
                     row(
                         cx,
                         frame,

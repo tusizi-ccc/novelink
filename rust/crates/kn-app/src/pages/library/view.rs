@@ -242,7 +242,7 @@ impl LibraryPage {
                 &cx.theme,
                 &m,
                 Rect::new(m.margin as i32, y as i32, width - 2 * m.margin, m.touch),
-                &["Web收藏", "文库收藏"],
+                &["Web阅读", "文库阅读"],
                 usize::from(self.shelf_source == 2),
                 60,
             );
@@ -390,6 +390,10 @@ impl LibraryPage {
             self.page = self.page.min(self.pages - 1);
         } else if show_cloud_shelf {
             self.rows = self.shelf_rows(cx, self.shelf.iter().any(|b| b.progress.is_some()));
+            if self.combined {
+                self.pages = self.favored_items.len().div_ceil(self.rows).max(1);
+                self.page = self.page.min(self.pages - 1);
+            }
         }
 
         if !self.editing {
@@ -559,12 +563,20 @@ impl LibraryPage {
                         frame,
                         Rect::new(0, (top + row_h * i as u32) as i32, width, row_h),
                         folder["title"].as_str().unwrap_or("收藏夹"),
-                        "点按查看 · 长按管理",
+                        "点按查看",
                         200 + i as u32,
                     );
                 }
             } else if show_cloud_shelf {
-                for (i, item) in self.favored_items.iter().take(self.rows).enumerate() {
+                let visible=self.favored_items.iter().skip(self.book_offset()).take(self.rows);
+                let all = self.active_folder == "all";
+                self.credits.rows(cx,visible.clone().map(|b|{
+                    let need_folder = all && b.folder.is_none() && b.local_read.is_none();
+                    (b.key.clone(),b.info.clone(),need_folder)
+                }).collect());
+                for (i, item) in visible.enumerate() {
+                    let info=self.credits.get(&item.key,&item.info);
+                    let source=self.source_line(item,&info);
                     let rect = Rect::new(
                         0,
                         (top + m.row_h_cover() * i as u32) as i32,
@@ -610,8 +622,8 @@ impl LibraryPage {
                         cover,
                         &item.badge,
                         &item.title,
-                        &item.subtitle,
-                        "长按移动或移出收藏",
+                        &source,
+                        info.byline(),
                     );
                     cx.hits.add(HitId(200 + i as u32), rect).long_press();
                 }

@@ -101,6 +101,7 @@ mod view;
 
 #[derive(Clone)]
 struct Item {
+    info: bibliography::Info,
     title: String,
     subtitle: String,
     badge: String,
@@ -111,7 +112,7 @@ struct ResultMessage(u64, Result<(Vec<Item>, usize, String, usize), String>);
 /// 缓存可立即操作，在线更新仍用同一个 generation 防止覆盖新筛选/翻页/修改。
 struct CachedResult(ResultMessage);
 struct Mutation(Result<(), String>);
-struct EpubProgress(u64, String, Option<f32>);
+struct EpubProgress(u64, u8);
 struct EpubResult(Result<NovelKey, String>);
 struct CoverResult(String, Result<Bitmap, String>, bool);
 enum CloudConfirm {
@@ -152,9 +153,10 @@ pub struct CloudPage {
     rename_target: Option<String>,
     edit_kind: u8,
     history_paused: Option<bool>,
-    download_progress: Option<f32>,
+    download_progress: Option<u8>,
     wenku_resume: Option<(crate::model::NovelKey, String)>,
     pending: Option<Transition<Novelink>>,
+    credits: bibliography::Visible,
     covers: crate::cover_cache::Cache<Option<Bitmap>>,
 }
 fn string(v: &Value, k: &str) -> String {
@@ -265,6 +267,7 @@ impl CloudPage {
             download_progress: None,
             wenku_resume: None,
             pending: None,
+            credits: Default::default(),
             covers: Default::default(),
         }
     }
@@ -340,6 +343,7 @@ impl CloudPage {
         self.loading = true;
         self.notice = "加载中…".into();
         self.items.clear();
+        self.credits.clear();
 
         let mut repo = cx.app.repo.clone();
         repo.api = repo.api.account_snapshot();
@@ -570,6 +574,7 @@ impl Page<Novelink> for CloudPage {
     }
 
     fn leave(&mut self, _: &mut Cx<Novelink>) {
+        self.credits.clear();
         self.editor.finish();
     }
 
@@ -578,6 +583,7 @@ impl Page<Novelink> for CloudPage {
     }
 
     fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
+        if self.credits.handle(cx,msg.as_ref()) {return;}
         let msg = match msg.downcast::<PauseState>() {
             Ok(p) => {
                 if let Ok(paused) = p.0 {
@@ -646,8 +652,8 @@ impl Page<Novelink> for CloudPage {
         let msg = match msg.downcast::<EpubProgress>() {
             Ok(p) => {
                 if p.0 == self.generation && self.loading {
-                    self.notice = p.1;
-                    self.download_progress = p.2;
+                    self.notice = volumes::download_message(p.1).into();
+                    self.download_progress = Some(p.1);
                     cx.request_redraw();
                 }
                 return;

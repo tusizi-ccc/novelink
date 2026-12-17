@@ -17,6 +17,7 @@ use kn_ui::{
 use std::any::Any;
 
 mod input;
+mod merged;
 mod view;
 
 struct ListResult(u64, Result<Loaded<ApiPage<NovelOutline>>, String>);
@@ -40,10 +41,12 @@ struct ArtResult(
 pub(super) struct FavoredBook {
     pub(super) key: crate::model::NovelKey,
     pub(super) title: String,
-    pub(super) subtitle: String,
+    info: bibliography::Info,
+    folder: Option<String>,
     pub(super) badge: String,
     pub(super) cover: String,
     pub(super) wenku_id: Option<String>,
+    local_read: Option<(crate::model::NovelKey,String)>,
 }
 
 #[derive(Clone)]
@@ -85,6 +88,7 @@ pub struct LibraryPage {
     folders: Vec<serde_json::Value>,
     active_folder: String,
     favored_sort: &'static str,
+    combined: bool,
     favored_items: Vec<FavoredBook>,
     folder_view: bool,
     query: ListQuery,
@@ -111,6 +115,7 @@ pub struct LibraryPage {
     pending_action: Option<PendingFolderAction>,
     folder_pick_ids: Vec<(String, String)>,
     art: crate::cover_cache::Cache<Option<(crate::covers::Metadata, Bitmap)>>,
+    credits: bibliography::Visible,
     covers: crate::cover_cache::Cache<Option<Bitmap>>,
 }
 impl LibraryPage {
@@ -147,6 +152,7 @@ impl LibraryPage {
             folders: vec![],
             active_folder: "all".into(),
             favored_sort: "update",
+            combined: false,
             favored_items: vec![],
             folder_view: false,
             query: ListQuery::default(),
@@ -171,9 +177,28 @@ impl LibraryPage {
             pending_action: None,
             folder_pick_ids: vec![],
             art: Default::default(),
+            credits: Default::default(),
             covers: Default::default(),
         }
     }
+    fn folder_id<'a>(&'a self, book: &'a FavoredBook, info: &'a bibliography::Info) -> Option<&'a str> {
+        if book.local_read.is_some() { return None; }
+        book.folder.as_deref()
+            .or_else(|| (self.active_folder != "all").then_some(self.active_folder.as_str()))
+            .or(info.folder.as_deref())
+            .or_else(|| if self.folders.len() == 1 { self.folders[0]["id"].as_str() } else { None })
+    }
+
+    fn source_line(&self,book:&FavoredBook,info:&bibliography::Info)->String{
+        let origin=if book.wenku_id.is_some(){info.imprint()}else{book.key.provider_id.as_str()};
+        if book.local_read.is_some(){return origin.to_owned()}
+        let id=self.folder_id(book,info);
+        let title=id.and_then(|id|self.folders.iter().find(|v|v["id"].as_str()==Some(id)))
+            .and_then(|v|v["title"].as_str()).filter(|s|!s.is_empty())
+            .unwrap_or(if id==Some("default"){"默认收藏夹"}else{"未知"});
+        format!("{origin}  收藏夹：{title}")
+    }
+    fn book_offset(&self) -> usize { if self.combined { self.page * self.rows } else { 0 } }
     fn shelf_rows(&self, cx: &Cx<Novelink>, has_progress: bool) -> usize {
         let m = cx.app.metrics;
         let gap = m.section_gap();
@@ -229,7 +254,11 @@ impl LibraryPage {
 
         self.notice = "加载中…".into();
         self.generation += 1;
-        let repo = cx.app.repo.clone();
+        self.credits.clear();
+        let mut repo = cx.app.repo.clone();
+        if !self.discover && self.shelf_source == 2 {
+            repo.api = repo.api.account_snapshot();
+        }
         if self.discover {
             self.query.page = self.page;
             self.query.page_size = self.rows;
@@ -252,6 +281,18 @@ impl LibraryPage {
                 cx.spawn_local(move || ShelfResult(generation, store.shelf()));
             }
             if !self.history && !self.local {
+                self.combined = false;
+                self.favored_items.clear();
+                if !repo.api.signed_in() && self.shelf_source == 2 {
+                    self.folders.clear();
+                    self.folder_view = false;
+                    let store = repo.store.clone();
+                    cx.spawn_local(move || {
+                        let files = volumes::local(&store, "");
+                        merged::Combined(generation, merged::merge(&files, vec![]))
+                    });
+                    return;
+                }
                 if !repo.api.signed_in() {
                     self.folders.clear();
                     self.favored_items.clear();
@@ -280,57 +321,21 @@ impl LibraryPage {
                             .find(|s| !s.is_empty())
                             .unwrap_or("")
                             .to_owned();
-                        let mut authors = crate::formatting::authors(b);
-                        if !is_wenku {
-                            let key = crate::model::NovelKey {
-                                provider_id: b["providerId"].as_str().unwrap_or("").into(),
-                                novel_id: b["novelId"].as_str().unwrap_or("").into(),
-                            };
-                            if authors.is_empty() {
-                                if let Some(n) = repo.store.read_cache::<crate::model::Novel>("novels", &key) {
-                                    authors = n.authors.into_iter().map(|a| a.name).collect();
-                                }
-                            }
-                            let subtitle = if authors.is_empty() {
-                                key.provider_id.clone()
-                            } else {
-                                authors.join(" / ")
-                            };
-                            out.push(FavoredBook {
-                                key,
-                                title,
-                                subtitle,
-                                badge: crate::formatting::book_badge(b),
-                                cover: crate::covers::DEFAULT_URL.into(),
-                                wenku_id: None,
-                            });
-                        } else {
-                            let id = b["id"].as_str().unwrap_or("").to_owned();
-                            let key = crate::model::NovelKey {
-                                provider_id: "wenku".into(),
-                                novel_id: id.clone(),
-                            };
-                            if authors.is_empty() {
-                                let meta = crate::covers::metadata(repo, &key, false);
-                                if !meta.author.is_empty() {
-                                    authors.push(meta.author);
-                                }
-                            }
-                            let cover = b["cover"]
-                                .as_str()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(crate::covers::DEFAULT_URL)
-                                .to_owned();
-                            crate::covers::remember(repo, &key, authors.join(" / "), cover.clone());
-                            out.push(FavoredBook {
-                                key,
-                                title,
-                                subtitle: if authors.is_empty() { "文库轻小说".into() } else { authors.join(" / ") },
-                                badge: crate::formatting::book_badge(b),
-                                cover,
-                                wenku_id: Some(id),
-                            });
+                        let wenku_id = is_wenku.then(|| b["id"].as_str().unwrap_or_default().to_owned());
+                        let key = crate::model::NovelKey {
+                            provider_id: if is_wenku { "wenku".into() } else { b["providerId"].as_str().unwrap_or_default().into() },
+                            novel_id: wenku_id.clone().unwrap_or_else(|| b["novelId"].as_str().unwrap_or_default().into()),
+                        };
+                        let info = bibliography::Info::from(b);
+                        let cover = b["cover"].as_str().filter(|v| !v.is_empty()).unwrap_or(crate::covers::DEFAULT_URL).to_owned();
+                        if is_wenku {
+                            crate::covers::remember(repo,&key,info.author.clone(),cover.clone());
                         }
+                        out.push(FavoredBook {
+                            local_read: None, key, title, info, cover, wenku_id,
+                            folder: b["favored"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                            badge: if is_wenku { "收藏".into() } else { crate::formatting::book_badge(b) },
+                        });
                     }
                     Ok((out, pages))
                 };
@@ -359,6 +364,33 @@ impl LibraryPage {
                         poster.post(FoldersResult(generation, Err("没有收藏夹缓存".into())));
                     }
 
+                    let local = if source == 2 && folder == "all" {
+                        volumes::local(&repo.store, &repo.api.username())
+                    } else { vec![] };
+                    let has_snapshot = source == 2 && folder == "all" && repo.offline
+                        && merged::snapshot(&repo,sort,true).is_ok();
+                    if !local.is_empty() || has_snapshot {
+                        let cached = merged::snapshot(&repo, sort, true)
+                            .and_then(|v| parse_favored(&v, true, &repo)).ok();
+                        let rows = merged::merge(&local, cached.map_or_else(Vec::new, |v|v.0));
+                        poster.post(merged::Combined(generation, rows));
+                        if repo.offline { return; }
+                        if let Some(spawner) = spawner {
+                            spawner.spawn_on(kn_ui::Lane::Net, true, move || {
+                                if let Ok(folders) = repo.api.get::<serde_json::Value>("user/favored") {
+                                    let _ = repo.store.write_cache("cloud", &("folders", repo.api.username()), &folders);
+                                    if let Some(items) = folders["favoredWenku"].as_array() {
+                                        poster.post(FoldersResult(generation, Ok(items.clone())));
+                                    }
+                                }
+                                if let Ok((books,_)) = merged::snapshot(&repo, sort, false)
+                                    .and_then(|v| parse_favored(&v, true, &repo)) {
+                                    poster.post(merged::Combined(generation, merged::merge(&local, books)));
+                                }
+                            });
+                        }
+                        return;
+                    }
                     let fav_path = if source == 2 {
                         format!(
                             "user/favored-wenku/{}?page={page}&pageSize={size}&sort={sort}",
@@ -499,6 +531,7 @@ impl Page<Novelink> for LibraryPage {
     }
 
     fn leave(&mut self, _: &mut Cx<Novelink>) {
+        self.credits.clear();
         self.editor.finish();
     }
 
@@ -507,6 +540,7 @@ impl Page<Novelink> for LibraryPage {
     }
 
     fn on_message(&mut self, cx: &mut Cx<Novelink>, msg: Box<dyn Any + Send>) {
+        if self.credits.handle(cx,msg.as_ref()) { return; }
         let msg = match msg.downcast::<ArtResult>() {
             Ok(result) => {
                 let ArtResult(key, meta, result, failed) = *result;
@@ -667,6 +701,21 @@ impl Page<Novelink> for LibraryPage {
                     }
                 }
                 cx.request_redraw();
+                return;
+            }
+            Err(m) => m,
+        };
+        let msg = match msg.downcast::<merged::Combined>() {
+            Ok(result) => {
+                if result.0 == self.generation && !self.folder_view {
+                    self.loading = false;
+                    self.combined = true;
+                    self.favored_items = result.1;
+                    self.notice.clear();
+                    self.pages = self.favored_items.len().div_ceil(self.rows.max(1)).max(1);
+                    self.page = self.page.min(self.pages - 1);
+                    cx.request_redraw();
+                }
                 return;
             }
             Err(m) => m,

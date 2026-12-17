@@ -8,7 +8,7 @@ use kn_ui::{
     Cx, Page, PageId, Transition,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Field {
     FontSize,
     FontWeight,
@@ -125,6 +125,7 @@ impl SettingsPage {
             Translated => on(self.draft.show_translation),
             Offline => on(self.draft.offline),
             Gateway => on(self.draft.gateway_enabled),
+            GatewayUrl if self.draft.gateway_url.is_empty() => "未配置".into(),
             GatewayKey => if self.draft.gateway_key.is_empty() {
                 "未设置"
             } else {
@@ -194,7 +195,7 @@ impl SettingsPage {
     }
 
     /// 提交一个文本字段（地址校验 + 落盘）。系统输入法的回车与输入框的完成键共用。
-    fn submit_field(&mut self, cx: &mut Cx<Novelink>, field: Field) -> Transition<Novelink> {
+    fn submit_field(&mut self, cx: &mut Cx<Novelink>, field: Field, keep_ime: bool) -> Transition<Novelink> {
         let text = self.editor.text();
         let validated = if matches!(field, Field::GatewayKey) {
             Ok(text)
@@ -216,7 +217,7 @@ impl SettingsPage {
                 };
                 if self.save(cx) {
                     self.editing = None;
-                    self.editor.finish();
+                    if !keep_ime || changed { self.editor.finish(); }
                     if changed {
                         return Transition::Home;
                     }
@@ -312,10 +313,16 @@ impl Page<Novelink> for SettingsPage {
         self.page = self.page.min(pages - 1);
         self.last_pages = pages;
 
+        // When IME resizes the window, draw only complete rows above the input.
+        let (start, rows) = if let Some(active) = self.editing {
+            let visible = (cx.height.saturating_sub(y as u32 + editor_reserve) / row_h as u32) as usize;
+            let i = items.iter().position(|(f,_)| *f == active).unwrap_or(0);
+            ((i + 1).saturating_sub(visible), visible)
+        } else { (self.page * rows, rows) };
         for (i, (field, title)) in items
             .iter()
             .enumerate()
-            .skip(self.page * rows)
+            .skip(start)
             .take(rows)
         {
             let r = Rect::new(0, y, cx.width, row_h as u32);
@@ -468,7 +475,9 @@ impl Page<Novelink> for SettingsPage {
                 ),
             }
         };
-        let note_limit = if pages > 1 {
+        let note_limit = if self.editing.is_some() {
+            cx.height.saturating_sub(editor_reserve) as i32
+        } else if pages > 1 {
             cx.height.saturating_sub(m.pager_h()) as i32
         } else {
             cx.height as i32
@@ -490,7 +499,7 @@ impl Page<Novelink> for SettingsPage {
                 &theme,
                 &m,
                 Rect::new(0, cx.height.saturating_sub(h) as i32, cx.width, h),
-                "https://…",
+                if self.editing == Some(Field::GatewayKey) { "请输入反代密钥" } else { "https://…" },
                 "确定",
             );
         }
@@ -552,7 +561,7 @@ impl Page<Novelink> for SettingsPage {
             // 系统输入法事件：文本/光标整体替换，或回车/退格等功能键
             if let Some(ev) = kn_ui::keyboard::editor_input(&mut self.editor, event) {
                 if ev == EditorEvent::Submit {
-                    return self.submit_field(cx, field);
+                    return self.submit_field(cx, field, false);
                 }
                 if ev == EditorEvent::Edited {
                     cx.request_redraw();
@@ -569,12 +578,37 @@ impl Page<Novelink> for SettingsPage {
                     .filter(|id| self.editor.owns(*id))
                 {
                     if self.editor.on_gesture(id, g.kind) == EditorEvent::Submit {
-                        return self.submit_field(cx, field);
+                        return self.submit_field(cx, field, false);
                     }
+                    cx.request_redraw();
+                    return Transition::None;
                 }
             }
+            // Finish the previous field but let this tap reach its intended control.
+            let hidden = matches!(event, InputEvent::ImeHidden);
+            if !hidden && !matches!(event, InputEvent::Gesture(g) if g.kind == GestureKind::Tap) {
+                return Transition::None;
+            }
+            // Keep the same Android input connection when moving between rows.
+            // A hide/show pair would deliver the old field's hide to the new one.
+            let switching = hit(cx,event).and_then(|id|id.checked_sub(100))
+                .and_then(|id|fields(self.group).get((id/4) as usize))
+                .is_some_and(|(f,_)|matches!(f,Field::GatewayUrl | Field::GatewayKey |
+                    Field::Api | Field::Auth | Field::Forum));
+            let old = match field {
+                Field::Api => &self.draft.api_base_url,
+                Field::Auth => &self.draft.auth_base_url,
+                Field::Forum => &self.draft.forum_base_url,
+                Field::GatewayUrl => &self.draft.gateway_url,
+                _ => &self.draft.gateway_key,
+            };
+            if self.editor.text() != *old {
+                let result = self.submit_field(cx, field, switching);
+                if !matches!(result, Transition::None) { return result; }
+            }
+            if self.editing.take().is_some() && !switching { self.editor.finish(); }
             cx.request_redraw();
-            return Transition::None;
+            if hidden { return Transition::None; }
         }
         if let InputEvent::Gesture(g) = event {
             if self.editing.is_none() && self.picker.is_none() {

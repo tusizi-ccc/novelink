@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/kn-render", "crates/kn-platform", "crates/kn-ui", "crates/kn-app", "crates/kn-text", "crates/kn-net", "crates/kn-android"]
 
 [workspace.package]
-version = "0.0.3-beta"
+version = "0.0.4-beta"
 edition = "2021"
 license = "GPL-3.0-or-later"
 # Upstream: https://github.com/mmnnwjw/Kindlia (Kindlia, GPL-3.0-or-later)

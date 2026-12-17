@@ -10,7 +10,6 @@ use kn_ui::{Cx, Page, PageId, Transition};
 use std::any::Any;
 
 struct NovelResult(Result<Loaded<Novel>, String>);
-struct FavoriteResult(Result<(), String>);
 struct Mutation(Result<(), String>);
 struct CoverResult(Result<Bitmap, String>);
 pub struct BookPage {
@@ -18,7 +17,6 @@ pub struct BookPage {
     novel: Option<Novel>,
     notice: String,
     loading: bool,
-    favorite: bool,
     catalog: bool,
     from_reader: bool,
     page: usize,
@@ -39,7 +37,6 @@ impl BookPage {
             novel: None,
             notice: String::new(),
             loading: false,
-            favorite: false,
             catalog: false,
             from_reader: false,
             page: 0,
@@ -105,14 +102,6 @@ impl Page<Novelink> for BookPage {
             self.pending_back = true;
             return;
         }
-        self.favorite = cx
-            .app
-            .repo
-            .store
-            .shelf()
-            .unwrap_or_default()
-            .iter()
-            .any(|e| e.key == self.key && e.favorite);
         if self.novel.is_none() || self.refresh_favorite {
             let refresh = self.refresh_favorite;
             self.refresh_favorite = false;
@@ -206,12 +195,10 @@ impl Page<Novelink> for BookPage {
                         (
                             if cloud && novel.favored.is_some() {
                                 "移出收藏"
-                            } else if self.favorite && !cloud {
-                                "移出书架"
                             } else {
-                                "加入书架"
+                                "加入收藏"
                             },
-                            if cloud { 14 } else { 12 },
+                            14,
                             true,
                         ),
                         ("评论", 15, true),
@@ -435,17 +422,6 @@ impl Page<Novelink> for BookPage {
                 self.page = 0;
                 cx.request_redraw();
             }
-            Some(12) => {
-                if let Some(novel) = &self.novel {
-                    let store = cx.app.repo.store.clone();
-                    let key = self.key.clone();
-                    let title = novel.title().to_owned();
-                    let favorite = !self.favorite;
-                    cx.spawn_local(move || {
-                        FavoriteResult(store.update_entry(&key, &title, |e| e.favorite = favorite))
-                    });
-                }
-            }
             Some(71) | Some(17) => {
                 return Transition::Push(Box::new(bookmarks::BookmarksPage::catalog(
                     self.key.clone(),
@@ -616,21 +592,6 @@ impl Page<Novelink> for BookPage {
         let msg = match msg.downcast::<CoverResult>() {
             Ok(result) => {
                 self.cover = result.0.ok();
-                cx.request_redraw();
-                return;
-            }
-            Err(msg) => msg,
-        };
-        let msg = match msg.downcast::<FavoriteResult>() {
-            Ok(result) => {
-                match result.0 {
-                    Ok(()) => {
-                        self.favorite = !self.favorite;
-                        self.notice.clear();
-                        cx.toast("书架已保存");
-                    }
-                    Err(e) => self.notice = e,
-                }
                 cx.request_redraw();
                 return;
             }

@@ -92,6 +92,7 @@ impl TextEditor {
 
     /// 即使选择显示密码，也应始终使用系统密码输入框。
     pub fn set_sensitive(&mut self, sensitive: bool) {
+        if self.sensitive != sensitive { self.synced = None; }
         self.sensitive = sensitive;
     }
 
