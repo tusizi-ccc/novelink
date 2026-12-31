@@ -105,9 +105,9 @@ pub(super) struct Local {
     pub cover: String,
     pub key: NovelKey,
     pub chapter: String,
-    volume: String,
+    pub(super) volume: String,
     human: bool,
-    variant: String,
+    pub(super) variant: String,
 }
 
 #[cfg(test)]

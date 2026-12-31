@@ -257,7 +257,7 @@ impl LibraryPage {
                         {
                             let section = if book.wenku_id.is_some() { "wenku" } else { "web" };
                             if let Some(id) = &book.wenku_id {
-                                let local = book.local_read.is_some();
+                                let local = book.local_only;
                                 if (local && n == 0) || (!local && n == 2) {
                                     return Transition::Push(Box::new(volumes::Manager::new(id.clone(), local)));
                                 }
@@ -562,7 +562,7 @@ impl LibraryPage {
                                         68,
                                         choice::Choice::new(
                                             &book.title,
-                                            if book.local_read.is_some() {
+                                            if book.local_only {
                                                 vec!["本地文件管理", "取消"]
                                             } else if book.wenku_id.is_some() {
                                                 vec!["移到其他收藏夹", "移出收藏", "本地文件管理", "取消"]
@@ -868,12 +868,11 @@ impl LibraryPage {
                     }
                 } else if !self.history && !self.local {
                     if let Some(book) = self.favored_items.get(self.book_offset()+i) {
-                        if let Some((key,chapter)) = &book.local_read {
-                            return Transition::Push(Box::new(reader::ReaderPage::new(key.clone(),chapter.clone())));
-                        }
                         if let Some(id) = &book.wenku_id {
-                            return Transition::Push(Box::new(cloud::CloudPage::new(
-                                cloud::Mode::WenkuBook(id.clone()),
+                            return Transition::Push(Box::new(cloud::CloudPage::shelf_wenku(
+                                id.clone(),
+                                book.local_read.clone(),
+                                self.folder_id(book, &book.info).map(str::to_owned),
                             )));
                         }
                         return Transition::Push(Box::new(BookPage::new(book.key.clone())));

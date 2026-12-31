@@ -530,6 +530,9 @@ impl CloudPage {
                                 ))));
                             }
                         }
+                        Action::Downloaded(key, chapter) => {
+                            return Transition::Push(Box::new(reader::ReaderPage::new(key, chapter)));
+                        }
                         Action::Volume(n, v, human) => {
                             self.generation += 1;
                             let generation = self.generation;

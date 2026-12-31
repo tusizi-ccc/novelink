@@ -46,7 +46,8 @@ pub(super) struct FavoredBook {
     pub(super) badge: String,
     pub(super) cover: String,
     pub(super) wenku_id: Option<String>,
-    local_read: Option<(crate::model::NovelKey,String)>,
+    local_only: bool,
+    local_read: Option<(crate::model::NovelKey, String)>,
 }
 
 #[derive(Clone)]
@@ -182,7 +183,7 @@ impl LibraryPage {
         }
     }
     fn folder_id<'a>(&'a self, book: &'a FavoredBook, info: &'a bibliography::Info) -> Option<&'a str> {
-        if book.local_read.is_some() { return None; }
+        if book.local_only { return None; }
         book.folder.as_deref()
             .or_else(|| (self.active_folder != "all").then_some(self.active_folder.as_str()))
             .or(info.folder.as_deref())
@@ -191,7 +192,7 @@ impl LibraryPage {
 
     fn source_line(&self,book:&FavoredBook,info:&bibliography::Info)->String{
         let origin=if book.wenku_id.is_some(){info.imprint()}else{book.key.provider_id.as_str()};
-        if book.local_read.is_some(){return origin.to_owned()}
+        if book.local_only{return origin.to_owned()}
         let id=self.folder_id(book,info);
         let title=id.and_then(|id|self.folders.iter().find(|v|v["id"].as_str()==Some(id)))
             .and_then(|v|v["title"].as_str()).filter(|s|!s.is_empty())
@@ -332,7 +333,7 @@ impl LibraryPage {
                             crate::covers::remember(repo,&key,info.author.clone(),cover.clone());
                         }
                         out.push(FavoredBook {
-                            local_read: None, key, title, info, cover, wenku_id,
+                            local_only: false, local_read: None, key, title, info, cover, wenku_id,
                             folder: b["favored"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
                             badge: if is_wenku { "收藏".into() } else { crate::formatting::book_badge(b) },
                         });

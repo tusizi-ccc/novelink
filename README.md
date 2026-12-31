@@ -2,9 +2,9 @@
 
 **在安卓墨水屏上读 [Novelia](https://novelia.cc) 的 Web 小说和文库轻小说。**
 
-**[下载 beta0.0.5 APK](https://github.com/tusizi-ccc/novelink/releases/download/beta0.0.5/Novelink-beta0.0.5.apk)**　·　[版本记录](https://github.com/tusizi-ccc/novelink/releases)　·　[项目致谢](CREDITS.md)
+**[下载 beta0.0.6 APK](https://github.com/tusizi-ccc/novelink/releases/download/beta0.0.6/Novelink-beta0.0.6.apk)**　·　[版本记录](https://github.com/tusizi-ccc/novelink/releases)　·　[项目致谢](CREDITS.md)
 
-文库「选卷阅读」支持用按钮、滑动和实体翻页键切换卷册列表，从正文返回时保留页码。Web 和文库阅读目录中的「目录」「书签」和排序按钮等宽等高。
+在「书架 → 文库阅读」点开已下载的作品，先看书籍详情。即使没有收藏，也可以点「继续阅读」回到上次读到的位置，或点「选卷阅读」下载其他卷。
 
 Android 7.0 及以上　·　ARM64 / x86_64　·　约 18 MiB　·　GPL-3.0-or-later
 
@@ -68,6 +68,7 @@ Novelink 沿用 [Kindlia](https://github.com/mmnnwjw/Kindlia) 的 Rust 阅读核
 | 标记位置、管理书签 | 点阅读菜单中的书签按钮添加标记，长按按钮管理书签。长按一条书签可以删除 |
 | 查看注释 | 点正文里的「注」 |
 | 整理收藏 | 在「Web阅读」与「文库阅读」之间切换。登录后可长按收藏的书籍移动或移出收藏 |
+| 切换文库卷册 | 点开本地或已收藏的作品，选择「选卷阅读」。用按钮、滑动或实体翻页键浏览卷目。离线且缺少详情缓存时，只显示已下载卷册 |
 | 管理文库卷册 | 在「文库阅读」长按书籍，选择「本地文件管理」。点未下载卷可以下载，点已下载卷可以阅读或删除。未收藏的作品删除最后一卷后会从书架移除，云端收藏不受影响 |
 | 切换反代设置 | 在「我的 → 设置 → 网络」输入地址或密钥，直接点其他控件或收起键盘，合法输入会自动保存 |
 | 接着读 | 有阅读记录时，点书架顶部的续读卡片。Web 小说的云端阅读历史可在「设置 → 内容」管理 |
@@ -76,22 +77,22 @@ Novelink 沿用 [Kindlia](https://github.com/mmnnwjw/Kindlia) 的 Rust 阅读核
 
 从 [GitHub Releases](https://github.com/tusizi-ccc/novelink/releases) 下载以 `.apk` 结尾的安装包，在设备上打开安装。一个安装包包含 `arm64-v8a` 和 `x86_64` 两种架构。仅支持 32 位应用的设备无法安装。
 
-**从 beta0.0.4 升级请直接覆盖安装。** beta0.0.5 沿用包名 `cc.novelia.novelink` 和原调试签名。卸载会删除应用私有目录里的本地数据。如果系统提示签名冲突，先核对旧包来源，保留原应用。
+**从 beta0.0.5 升级请直接覆盖安装。** beta0.0.6 沿用包名 `cc.novelia.novelink` 和原调试签名。卸载会删除应用私有目录里的本地数据。如果系统提示签名冲突，先核对旧包来源，保留原应用。
 
 已安装 Kindlia 的用户可以同时保留两个应用。登录同一 Novelia 账号可访问云端收藏，Kindlia 的本地缓存和偏好不会自动迁移。
 
 在「我的 → 检查更新」可以手动查询新版本。启动时的自动检查可在「我的 → 设置 → 内容」关闭。下载和安装由用户决定。
 
 <details>
-<summary>核对 beta0.0.5 安装包与实机测试结果</summary>
+<summary>核对 beta0.0.6 安装包与实机测试结果</summary>
 
-`Novelink-beta0.0.5.apk` 的 SHA-256
+`Novelink-beta0.0.6.apk` 的 SHA-256
 
 ```text
-180408b127c2c3c9e4b910582b9566e5886a431c582e33b7723de090e4b2eb7b
+731cb96dae04d30c0df5a09900dab45c954ad153c40df8f9c5660ef53643f994
 ```
 
-在 Motorola Edge 70（Android 16）上通过 179 项 ARM64 库测试。使用离线测试数据验证多页卷册往返、末页打开和返回、Web 与文库目录的按钮尺寸及排序选章。签名与 beta0.0.4 一致。未在墨水屏或 x86_64 设备上实测。
+在 Motorola Edge 70（Android 16）上通过 184 项 ARM64 库测试。使用离线书架及本机测试服务验证详情按钮、跨卷续读、未收藏作品下载下一卷、收藏夹选择和移出确认。签名与 beta0.0.5 一致。未在墨水屏或 x86_64 设备上实测。
 
 下图为 beta0.0.3 的手机界面，供参考。
 

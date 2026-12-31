@@ -2215,4 +2215,168 @@ mod ui_regressions {
         drop(ui);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    fn open_wenku_shelf_detail(ui: &mut Headless<Novelink>) {
+        ui.push(Box::new(pages::library::LibraryPage::shelf()));
+        press(ui, 61, false);
+        press(ui, 200, false);
+        let buttons = [42, 40, 10, 11].map(|id| {
+            ui.hits().rect_of(HitId(id)).unwrap_or_else(|| panic!("missing detail action {id}"))
+        });
+        for pair in buttons.windows(2) {
+            assert_eq!(pair[0].y, pair[1].y);
+            assert_eq!(pair[0].w, pair[1].w);
+            assert!(pair[0].right() < pair[1].x);
+        }
+    }
+
+    #[test]
+    fn wenku_shelf_local_opens_detail_and_lists_undownloaded_volumes() {
+        let (root, mut ui) = offline_ui(600, 800);
+        let store = ui.app().repo.store.clone();
+        volume(&store, "a", "1.epub");
+        store.write_cache("cloud", &("wenku/a", ""), &json!({
+            "titleZh":"A", "volumeZh":["1.epub", "2.epub"]
+        })).unwrap();
+        open_wenku_shelf_detail(&mut ui);
+        press(&mut ui, 40, false);
+        assert!(ui.hits().rect_of(HitId(201)).is_some());
+        press(&mut ui, 1, false);
+        press(&mut ui, 42, false);
+        ui.input(&InputEvent::Key { code: kn_platform::KeyCode::Menu, pressed: true });
+        render(&mut ui);
+        press(&mut ui, 11, false);
+        assert!(ui.hits().rect_of(HitId(72)).is_some());
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wenku_shelf_offline_without_detail_keeps_downloads_accessible() {
+        let (root, mut ui) = offline_ui(1072, 1364);
+        let store = ui.app().repo.store.clone();
+        volume(&store, "a", "1.epub");
+        volume(&store, "a", "2.epub");
+        open_wenku_shelf_detail(&mut ui);
+        press(&mut ui, 40, false);
+        assert!(ui.hits().rect_of(HitId(201)).is_some());
+        press(&mut ui, 201, false);
+        ui.input(&InputEvent::Key { code: kn_platform::KeyCode::Menu, pressed: true });
+        render(&mut ui);
+        press(&mut ui, 11, false);
+        assert!(ui.hits().rect_of(HitId(72)).is_some());
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wenku_shelf_favorite_keeps_remove_confirmation_and_resume() {
+        let (root, mut ui) = offline_ui(1072, 1364);
+        let store = ui.app().repo.store.clone();
+        {
+            let mut session = ui.app().repo.api.session.lock().unwrap();
+            session.token = "fake".into();
+            session.username = "tester".into();
+        }
+        volume(&store, "a", "1.epub");
+        store.write_cache("cloud", &("wenku-all-v1", "tester", "update"),
+            &json!({"items":[{"id":"a","title":"A","favored":"default"}]})).unwrap();
+        store.write_cache("cloud", &("wenku/a", "tester"),
+            &json!({"volumeZh":["1.epub"],"favored":"default"})).unwrap();
+        open_wenku_shelf_detail(&mut ui);
+        press(&mut ui, 10, false);
+        assert!(ui.hits().rect_of(HitId(710001)).is_some());
+        press(&mut ui, 710000, false);
+        assert!(ui.hits().rect_of(HitId(42)).is_some());
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wenku_shelf_downloads_another_volume_without_favoriting() {
+        use std::io::{BufRead, BufReader};
+        let (root, mut ui) = offline_ui(600, 800);
+        let store = ui.app().repo.store.clone();
+        volume(&store, "a", "1.epub");
+        store.write_cache("cloud", &("wenku/a", ""), &json!({
+            "titleZh":"A", "volumeZh":["1.epub", "2.epub"]
+        })).unwrap();
+        open_wenku_shelf_detail(&mut ui);
+        press(&mut ui, 40, false);
+
+        // Serve only the requested download, with no account or external network.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        ui.app().repo.api.base = format!("http://{}", listener.local_addr().unwrap());
+        ui.app().repo.offline = false;
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            let mut input = BufReader::new(&stream);
+            input.read_line(&mut request).unwrap();
+            for line in input.lines() {
+                if line.unwrap().is_empty() { break; }
+            }
+            let data = synthetic_epub();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/epub+zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                   data.len()).unwrap();
+            stream.write_all(&data).unwrap();
+            request
+        });
+        press(&mut ui, 201, false);
+        ui.settle(std::time::Duration::from_secs(3));
+        assert!(pages::cloud::has_local_volume(&store, &ui.app().config, "a", "2.epub", true));
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /files-wenku/a/2%2Eepub "), "{request}");
+        assert!(!ui.app().repo.api.signed_in());
+        ui.app().repo.offline = true;
+        ui.input(&InputEvent::Key { code: kn_platform::KeyCode::Back, pressed: true });
+        render(&mut ui);
+        assert!(ui.hits().rect_of(HitId(201)).is_some());
+        press(&mut ui, 1, false);
+        press(&mut ui, 11, false);
+        assert!(ui.hits().rect_of(HitId(10)).is_some());
+        assert!(ui.hits().rect_of(HitId(42)).is_none());
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wenku_shelf_resumes_latest_chapter_and_offers_folders_for_local_book() {
+        let (root, mut ui) = offline_ui(1072, 1364);
+        let store = ui.app().repo.store.clone();
+        {
+            let mut session = ui.app().repo.api.session.lock().unwrap();
+            session.token = "fake".into();
+            session.username = "tester".into();
+        }
+        for (name, chapter, time) in [("1.epub", "1", 20), ("2.epub", "0", 10)] {
+            let key = volume(&store, "a", name);
+            store.update_entry(&key, "A", |entry| {
+                entry.progress = Some(store::Progress {
+                    chapter_id: chapter.into(), path: String::new(), offset: 0,
+                    updated_at: time, chapter_title: String::new(), page: 1, pages: 1,
+                });
+            }).unwrap();
+        }
+        store.write_cache("cloud", &("wenku/a", "tester"),
+            &json!({"titleZh":"A","volumeZh":["1.epub","2.epub"]})).unwrap();
+        store.write_cache("cloud", &("user/favored", "tester"),
+            &json!({"favoredWenku":[{"id":"default","title":"默认收藏夹"}]})).unwrap();
+        open_wenku_shelf_detail(&mut ui);
+        press(&mut ui, 10, false);
+        assert!(ui.hits().rect_of(HitId(200)).is_some());
+        press(&mut ui, 1, false);
+        press(&mut ui, 42, false);
+        ui.input(&InputEvent::Key { code: kn_platform::KeyCode::Menu, pressed: true });
+        render(&mut ui);
+        // Only the last chapter of the more recently read volume has a previous
+        // chapter and no next chapter.
+        for (id, enabled) in [(10, true), (12, false)] {
+            let r = ui.hits().rect_of(HitId(id)).unwrap();
+            let center = kn_render::Point { x: r.x + r.w as i32 / 2, y: r.y + r.h as i32 / 2 };
+            assert_eq!(ui.hits().at(center) == Some(HitId(id)), enabled);
+        }
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

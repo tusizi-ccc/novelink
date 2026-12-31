@@ -571,7 +571,7 @@ impl LibraryPage {
                 let visible=self.favored_items.iter().skip(self.book_offset()).take(self.rows);
                 let all = self.active_folder == "all";
                 self.credits.rows(cx,visible.clone().map(|b|{
-                    let need_folder = all && b.folder.is_none() && b.local_read.is_none();
+                    let need_folder = all && b.folder.is_none() && !b.local_only;
                     (b.key.clone(),b.info.clone(),need_folder)
                 }).collect());
                 for (i, item) in visible.enumerate() {

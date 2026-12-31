@@ -22,6 +22,8 @@ pub(super) fn merge(files: &[volumes::Local], mut books: Vec<FavoredBook>) -> Ve
         };
         if let Some(&i) = indices.get(&key) {
             books[i].info.fill(&file.info);
+            // Files are sorted by last read time, then download time.
+            books[i].local_read.get_or_insert_with(|| (file.key.clone(), file.chapter.clone()));
             continue;
         }
         if !seen.insert(key.clone()) {
@@ -35,6 +37,7 @@ pub(super) fn merge(files: &[volumes::Local], mut books: Vec<FavoredBook>) -> Ve
             badge: "本地".into(),
             cover: file.cover.clone(),
             wenku_id: Some(file.id.clone()),
+            local_only: true,
             local_read: Some((file.key.clone(), file.chapter.clone())),
         });
     }
@@ -86,6 +89,7 @@ mod tests {
             badge: "收藏".into(),
             cover: String::new(),
             wenku_id: None,
+            local_only: false,
             local_read: None,
         };
         assert_eq!(shelf.source_line(&book, &book.info), "pixiv  收藏夹：123");
@@ -111,12 +115,14 @@ mod tests {
         )];
         let local = merge(&files, vec![]);
         assert_eq!(local[0].badge, "本地");
+        assert!(local[0].local_only);
         assert!(local[0].local_read.is_some());
         assert_eq!(shelf.source_line(&local[0], &local[0].info), "KADOKAWA");
         let both = merge(&files, vec![book]);
         assert_eq!(both.len(), 1);
         assert_eq!(both[0].badge, "收藏");
-        assert!(both[0].local_read.is_none());
+        assert!(!both[0].local_only);
+        assert_eq!(both[0].local_read, local[0].local_read);
         assert_eq!(
             shelf.source_line(&both[0], &both[0].info),
             "KADOKAWA  收藏夹：123"

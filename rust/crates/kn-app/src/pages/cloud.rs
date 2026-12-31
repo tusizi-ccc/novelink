@@ -93,6 +93,7 @@ enum Action {
     Wenku(String),
     Folder(String),
     Volume(String, String, bool),
+    Downloaded(NovelKey, String),
     Comment(Value),
     Info(Value),
 }
@@ -154,7 +155,8 @@ pub struct CloudPage {
     edit_kind: u8,
     history_paused: Option<bool>,
     download_progress: Option<u8>,
-    wenku_resume: Option<(crate::model::NovelKey, String)>,
+    wenku_resume: Option<(NovelKey, String)>,
+    shelf_folder: Option<String>,
     pending: Option<Transition<Novelink>>,
     credits: bibliography::Visible,
     covers: crate::cover_cache::Cache<Option<Bitmap>>,
@@ -176,6 +178,18 @@ fn title(v: &Value) -> String {
     }
 }
 impl CloudPage {
+    pub(super) fn shelf_wenku(
+        id: String,
+        resume: Option<(NovelKey, String)>,
+        folder: Option<String>,
+    ) -> Self {
+        Self {
+            wenku_resume: resume,
+            shelf_folder: folder,
+            ..Self::new(Mode::WenkuBook(id))
+        }
+    }
+
     pub fn wenku_search(query: String) -> Self {
         let mut page = Self::new(Mode::Wenku(query, 0));
         page.searching = true;
@@ -266,6 +280,7 @@ impl CloudPage {
             history_paused: None,
             download_progress: None,
             wenku_resume: None,
+            shelf_folder: None,
             pending: None,
             credits: Default::default(),
             covers: Default::default(),
@@ -347,9 +362,17 @@ impl CloudPage {
 
         let mut repo = cx.app.repo.clone();
         repo.api = repo.api.account_snapshot();
-        if matches!(self.mode, Mode::WenkuBook(_)) {
-            self.wenku_resume = self.find_wenku_resume(&repo);
+        // The shelf already resolved the latest local volume, including unread downloads.
+        // Recheck progress when returning from the reader, which may have opened another volume.
+        if matches!(self.mode, Mode::WenkuBook(_))
+            && (self.generation != 0 || self.wenku_resume.is_none())
+        {
+            if let Some(resume) = self.find_wenku_resume(&repo) {
+                self.wenku_resume = Some(resume);
+            }
         }
+        let has_download = self.wenku_resume.is_some();
+        let folder = self.shelf_folder.clone();
         if matches!(self.mode, Mode::History) && !repo.offline && repo.api.signed_in() {
             let api = repo.api.clone();
             if let Some(s) = cx.spawner() {
@@ -376,7 +399,14 @@ impl CloudPage {
             if repo.offline || cache_first {
                 let mut cached = repo.clone();
                 cached.offline = true;
-                let result = fetch(&cached, &config, &mode, page, rows, rank);
+                let result = fetch(&cached, &config, &mode, page, rows, rank).or_else(|error| {
+                    match &mode {
+                        Mode::WenkuBook(id) if has_download => {
+                            data::downloaded_detail(&cached, id, folder).ok_or(error)
+                        }
+                        _ => Err(error),
+                    }
+                });
                 if repo.offline {
                     poster.post(ResultMessage(generation, result));
                     return;

@@ -118,6 +118,42 @@ pub fn open_volume_with_progress(
     repo.store.write_cache("epub-source",&key,&json!({"novel":novel,"volume":volume,"human":human,"translation":config.translation,"original":config.show_original,"translated":config.show_translation}))?;
     Ok(key)
 }
+
+/// The account-specific cloud cache can be missing even though EPUBs are still on disk.
+/// Keep this transient list out of the cache so the network can supply the full catalog.
+pub(super) fn downloaded_detail(
+    repo: &Repository,
+    id: &str,
+    folder: Option<String>,
+) -> Option<(Vec<Item>, usize, String, usize)> {
+    let files = volumes::local(&repo.store, &repo.api.username());
+    let first = files.iter().find(|file| file.id == id)?;
+    let info = json!({
+        "titleZh": first.title, "cover": first.cover, "authors": [first.info.author],
+        "publisher": first.info.publisher, "favored": folder,
+        "introduction": "暂无书籍详情，仅显示已下载卷册。联网后可获取完整卷目。"
+    });
+    let mut items = vec![Item {
+        title: first.title.clone(),
+        action: Action::Info(info),
+        info: Default::default(),
+        badge: String::new(),
+        subtitle: String::new(),
+        cover: String::new(),
+    }];
+    for file in files.into_iter().filter(|file| file.id == id) {
+        items.push(Item {
+            title: file.volume,
+            subtitle: format!("{} · 已下载", file.variant),
+            action: Action::Downloaded(file.key, file.chapter),
+            info: Default::default(),
+            badge: String::new(),
+            cover: String::new(),
+        });
+    }
+    Some((items, 1, String::new(), 1))
+}
+
 pub(super) fn fetch(
     repo: &Repository,
     config: &Config,
