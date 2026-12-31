@@ -1989,7 +1989,7 @@ fn grid_pages_load_only_visible_cached_covers() {
     std::fs::remove_dir_all(root).unwrap();
 }
 #[cfg(any(windows, target_os = "android"))]
-mod beta004 {
+mod ui_regressions {
     use super::*;
     use kn_platform::{InputEvent, Gesture, GestureKind};
     use kn_ui::{Headless, HitId};
@@ -2090,6 +2090,128 @@ mod beta004 {
         press(&mut ui,200,true);
         press(&mut ui,710002,false);
         assert!(ui.hits().rect_of(HitId(200)).is_some());
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn volume_catalog_pages_through_loaded_rows_in_both_directions() {
+        let (root, mut ui) = offline_ui(600, 800);
+        let m = ui.app().metrics;
+        let rows = (800 - m.header_h() - m.section_gap() - m.pager_h()) / m.row_h();
+        let volumes: Vec<_> = (1..=2 * rows).map(|i| format!("Vol-{i}.epub")).collect();
+        let store = ui.app().repo.store.clone();
+        let key = ("wenku/many", ui.app().repo.api.username());
+        store.write_cache("cloud", &key, &json!({
+            "titleZh": "多卷测试", "volumeZh": volumes,
+            "volumeJp": [{"volumeId": "last.epub"}]
+        })).unwrap();
+        ui.push(Box::new(pages::cloud::CloudPage::new(
+            pages::cloud::Mode::WenkuBook("many".into()),
+        )));
+        press(&mut ui, 40, false);
+        // A page turn must use the loaded list, even if the cache changes.
+        store.write_cache("cloud", &key, &json!({"volumeZh": []})).unwrap();
+        let check = |ui: &Headless<Novelink>, count, prev, next| {
+            let enabled = |id| {
+                let r = ui.hits().rect_of(HitId(id)).unwrap();
+                ui.hits().at(kn_render::Point {
+                    x: r.x + r.w as i32 / 2,
+                    y: r.y + r.h as i32 / 2,
+                }) == Some(HitId(id))
+            };
+            assert_eq!((enabled(2), enabled(3)), (prev, next));
+            assert!(ui.hits().rect_of(HitId(200 + count - 1)).is_some());
+            assert!(ui.hits().rect_of(HitId(200 + count)).is_none());
+        };
+        check(&ui, rows, false, true);
+        press(&mut ui, 3, false);
+        check(&ui, rows, true, true);
+        press(&mut ui, 3, false);
+        check(&ui, 1, true, false);
+        press(&mut ui, 3, false);
+        check(&ui, 1, true, false);
+        press(&mut ui, 2, false);
+        check(&ui, rows, true, true);
+        press(&mut ui, 2, false);
+        check(&ui, rows, false, true);
+        drop(ui);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reader_catalog_controls_share_size_and_sort_chapters() {
+        for (provider, width, height) in [("syosetu", 600, 800), ("epub", 1072, 1364)] {
+            let (root, mut ui) = offline_ui(width, height);
+            let key = model::NovelKey { provider_id: provider.into(), novel_id: "test".into() };
+            let novel = serde_json::from_value(json!({
+                "titleJp": "Test", "authors": [], "attentions": [], "keywords": [],
+                "introductionJp": "", "glossary": {}, "visited": 0, "syncAt": 0,
+                "jp": 2, "youdao": 0, "gpt": 0, "sakura": 0,
+                "toc": [{"titleJp":"A","chapterId":"1"}, {"titleJp":"B","chapterId":"2"}]
+            })).unwrap();
+            ui.push(Box::new(pages::book::BookPage::catalog(key, Some(novel))));
+            render(&mut ui);
+            for reversed in [false, true] {
+                if reversed {
+                    press(&mut ui, 72, false);
+                }
+                let [toc, marks, sort] = [70, 71, 72].map(|id| ui.hits().rect_of(HitId(id)).unwrap());
+                for r in [marks, sort] {
+                    assert_eq!((r.y, r.w, r.h), (toc.y, toc.w, toc.h));
+                }
+                assert_eq!(marks.x - toc.right(), sort.x - marks.right());
+            }
+            press(&mut ui, 200, false);
+            assert_eq!(ui.app().reader_jump.as_deref(), Some("2"));
+            drop(ui);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn last_volume_opens_from_its_page_and_back_keeps_that_page() {
+        use kn_platform::KeyCode;
+        let (root, mut ui) = offline_ui(600, 800);
+        let m = ui.app().metrics;
+        let rows = (800 - m.header_h() - m.section_gap() - m.pager_h()) / m.row_h();
+        let mut volumes: Vec<_> = (1..=2 * rows).map(|i| format!("Vol-{i}.epub")).collect();
+        volumes.push("last.epub".into());
+        let store = ui.app().repo.store.clone();
+        let config = &ui.app().config;
+        let identity = ("many", "last.epub", true, &config.translation,
+                        config.show_original, config.show_translation);
+        epub::import(&store, &identity, &synthetic_epub(), "last.epub").unwrap();
+        store.write_cache("cloud", &("wenku/many", ui.app().repo.api.username()),
+                          &json!({"titleZh": "多卷测试", "volumeZh": volumes})).unwrap();
+        ui.push(Box::new(pages::cloud::CloudPage::new(
+            pages::cloud::Mode::WenkuBook("many".into()),
+        )));
+        press(&mut ui, 40, false);
+        ui.input(&InputEvent::Key { code: KeyCode::PageForward, pressed: true });
+        render(&mut ui);
+        ui.input(&InputEvent::Gesture(Gesture {
+            kind: GestureKind::SwipeLeft, start: (500, 380), end: (100, 380), duration_ms: 200,
+        }));
+        render(&mut ui);
+        assert!(ui.hits().rect_of(HitId(201)).is_none());
+        press(&mut ui, 200, false);
+        ui.input(&InputEvent::Key { code: KeyCode::Menu, pressed: true });
+        render(&mut ui);
+        press(&mut ui, 11, false);
+        assert!(ui.hits().rect_of(HitId(72)).is_some());
+        press(&mut ui, 1, false);
+        // Close the reader menu if it is still open, then leave the reader.
+        if ui.hits().rect_of(HitId(11)).is_some() {
+            ui.input(&InputEvent::Key { code: KeyCode::Back, pressed: true });
+        }
+        ui.input(&InputEvent::Key { code: KeyCode::Back, pressed: true });
+        let _ = ui.frame();
+        render(&mut ui);
+        assert!(ui.hits().rect_of(HitId(200)).is_some());
+        assert!(ui.hits().rect_of(HitId(201)).is_none());
+        press(&mut ui, 2, false);
+        assert!(ui.hits().rect_of(HitId(201)).is_some());
         drop(ui);
         std::fs::remove_dir_all(root).unwrap();
     }

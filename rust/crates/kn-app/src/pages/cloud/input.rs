@@ -257,6 +257,7 @@ impl CloudPage {
             };
         }
         let h = page_hit(cx, event);
+        let local_pages = self.book_catalog || matches!(self.mode, Mode::Rank(..));
         match h {
             Some(98) => self.load_with_cache(cx, false),
             Some(60_000) => return Transition::Root(Box::new(library::LibraryPage::discover())),
@@ -330,7 +331,7 @@ impl CloudPage {
             }
             Some(2) if self.page > 0 => {
                 self.page -= 1;
-                if matches!(self.mode, Mode::Rank(..)) {
+                if local_pages {
                     cx.request_redraw()
                 } else {
                     self.load(cx);
@@ -345,7 +346,7 @@ impl CloudPage {
             }
             Some(3) if self.page + 1 < self.pages => {
                 self.page += 1;
-                if matches!(self.mode, Mode::Rank(..)) {
+                if local_pages {
                     cx.request_redraw()
                 } else {
                     self.load(cx);

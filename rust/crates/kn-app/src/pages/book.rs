@@ -29,6 +29,7 @@ pub struct BookPage {
     current_chapter: Option<String>,
     located: bool,
     toc_reversed: bool,
+    bookmark_tab: String,
 }
 impl BookPage {
     pub fn new(key: NovelKey) -> Self {
@@ -49,6 +50,7 @@ impl BookPage {
             current_chapter: None,
             located: false,
             toc_reversed: false,
+            bookmark_tab: String::new(),
         }
     }
     pub fn catalog(key: NovelKey, novel: Option<Novel>) -> Self {
@@ -57,6 +59,18 @@ impl BookPage {
             catalog: true,
             from_reader: true,
             ..Self::new(key)
+        }
+    }
+    fn refresh_bookmark_tab(&mut self, cx: &Cx<Novelink>) {
+        let count = cx.app.repo.store.bookmarks(&self.key).len();
+        self.bookmark_tab = if count == 0 { "书签".into() } else { format!("书签 ({count})") };
+    }
+    fn toc_item<'a>(&self, novel: &'a Novel, row: usize) -> Option<&'a crate::model::TocItem> {
+        let index = self.page * self.rows + row;
+        if self.toc_reversed {
+            novel.toc.iter().rev().nth(index)
+        } else {
+            novel.toc.get(index)
         }
     }
     fn load(&mut self, cx: &mut Cx<Novelink>, refresh: bool) {
@@ -101,6 +115,9 @@ impl Page<Novelink> for BookPage {
         if self.from_reader && cx.app.reader_jump.is_some() {
             self.pending_back = true;
             return;
+        }
+        if self.catalog {
+            self.refresh_bookmark_tab(cx);
         }
         if self.novel.is_none() || self.refresh_favorite {
             let refresh = self.refresh_favorite;
@@ -229,17 +246,9 @@ impl Page<Novelink> for BookPage {
             }
             return;
         }
-        let bm_count = cx.app.repo.store.bookmarks(&self.key).len();
-        let bm_tab = if bm_count > 0 {
-            format!("书签 ({bm_count})")
-        } else {
-            "书签".into()
-        };
-        let sort_w = ((m.touch * 2) as f32 * 0.9).round() as u32;
-        let gap = m.margin / 3;
+        let sort = if self.toc_reversed { "正序 ⇅" } else { "倒序 ⇅" };
         let sec_gap = m.section_gap();
         let seg_y = top + sec_gap;
-        let seg_w = w - 2 * m.margin - sort_w - gap;
         let mut ink = Ink {
             fonts: cx.fonts,
             glyphs: cx.glyphs,
@@ -251,22 +260,10 @@ impl Page<Novelink> for BookPage {
             cx.hits,
             &cx.theme,
             &m,
-            Rect::new(m.margin as i32, seg_y as i32, seg_w, m.touch),
-            &["目录", bm_tab.as_str()],
+            Rect::new(m.margin as i32, seg_y as i32, w.saturating_sub(2 * m.margin), m.touch),
+            &["目录", self.bookmark_tab.as_str(), sort],
             0,
             70,
-        );
-        button(
-            cx,
-            frame,
-            Rect::new((m.margin + seg_w + gap) as i32, seg_y as i32, sort_w, m.touch),
-            if self.toc_reversed {
-                "正序 ⇅"
-            } else {
-                "倒序 ⇅"
-            },
-            72,
-            true,
         );
         let start = seg_y + m.touch + sec_gap;
         if let Some(novel) = &self.novel {
@@ -289,23 +286,8 @@ impl Page<Novelink> for BookPage {
                     }
                 }
                 self.page = self.page.min(pages - 1);
-                let visible: Vec<_> = if self.toc_reversed {
-                    novel
-                        .toc
-                        .iter()
-                        .rev()
-                        .skip(self.page * self.rows)
-                        .take(self.rows)
-                        .collect()
-                } else {
-                    novel
-                        .toc
-                        .iter()
-                        .skip(self.page * self.rows)
-                        .take(self.rows)
-                        .collect()
-                };
-                for (i, item) in visible.into_iter().enumerate() {
+                for i in 0..self.rows {
+                    let Some(item) = self.toc_item(novel, i) else { break };
                     let area = Rect::new(0, (start + m.row_h() * i as u32) as i32, w, m.row_h());
                     if item.chapter_id.is_none() {
                         let pill = Rect::new(
@@ -418,6 +400,9 @@ impl Page<Novelink> for BookPage {
             }
             Some(11) => {
                 self.catalog = !self.catalog;
+                if self.catalog {
+                    self.refresh_bookmark_tab(cx);
+                }
                 self.located = false;
                 self.page = 0;
                 cx.request_redraw();
@@ -543,13 +528,8 @@ impl Page<Novelink> for BookPage {
             }
             Some(id) if id >= 200 => {
                 if let Some(novel) = &self.novel {
-                    let eff = self.page * self.rows + (id - 200) as usize;
-                    let real = if self.toc_reversed {
-                        novel.toc.len().saturating_sub(1 + eff)
-                    } else {
-                        eff
-                    };
-                    if let Some(id) = novel.toc.get(real).and_then(|i| i.chapter_id.clone()) {
+                    let row = (id - 200) as usize;
+                    if let Some(id) = self.toc_item(novel, row).and_then(|i| i.chapter_id.clone()) {
                         return self.open(id, cx);
                     }
                 }

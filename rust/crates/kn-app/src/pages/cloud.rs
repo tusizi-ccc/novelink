@@ -611,8 +611,11 @@ impl Page<Novelink> for CloudPage {
                     Ok((items, pages, notice, source_pages)) => {
                         self.rank_source_pages = source_pages;
                         self.items = items;
-                        self.pages = pages;
-                        self.page = self.page.min(pages - 1);
+                        // The volume catalog paginates all loaded volumes using its own row height.
+                        if !self.book_catalog {
+                            self.pages = pages;
+                            self.page = self.page.min(pages - 1);
+                        }
                         self.notice = notice;
                     }
                     Err(e) => self.notice = e,

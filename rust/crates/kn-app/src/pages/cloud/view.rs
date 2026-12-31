@@ -7,8 +7,8 @@ impl CloudPage {
             return;
         }
         if matches!(self.mode, Mode::WenkuBook(_)) && !self.book_catalog {
-            if let Some(item) = self.items.first().cloned() {
-                if let Action::Info(v) = item.action {
+            if let Some(item) = self.items.first() {
+                if let Action::Info(v) = &item.action {
                     let cover = v["cover"]
                         .as_str()
                         .filter(|s| !s.is_empty())
@@ -48,14 +48,10 @@ impl CloudPage {
                                 .join("、")
                         })
                         .unwrap_or_default();
-                    let volumes = self
-                        .items
-                        .iter()
-                        .filter(|i| matches!(i.action, Action::Volume(..)))
-                        .count();
+                    let volumes = self.items.len() - 1;
                     let mut meta = vec![
-                        format!("{} · {} 卷", string(&v, "level"), volumes),
-                        format!("出版社：{}", string(&v, "publisher")),
+                        format!("{} · {} 卷", string(v, "level"), volumes),
+                        format!("出版社：{}", string(v, "publisher")),
                         format!("标签：{tags}"),
                     ];
                     // Publication date is distinct from Web chapter update time.
@@ -79,10 +75,10 @@ impl CloudPage {
                         cx,
                         frame,
                         detail::Detail {
-                            title: &title(&v),
+                            title: &title(v),
                             author: &author,
                             meta: &meta,
-                            intro: &string(&v, "introduction"),
+                            intro: &string(v, "introduction"),
                             notice: if !self.notice.is_empty() {
                                 &self.notice
                             } else if self.loading {
@@ -315,7 +311,8 @@ impl CloudPage {
         } else {
             m.row_h_cover()
         };
-        if volume_catalog {
+        // Keep the selected page while returning from the reader and reloading the list.
+        if volume_catalog && !self.items.is_empty() {
             self.rows =
                 (cx.height.saturating_sub(list_top + m.pager_h()) / row_height).max(1) as usize;
             self.pages = self

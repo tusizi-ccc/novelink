@@ -2,9 +2,9 @@
 
 **在安卓墨水屏上读 [Novelia](https://novelia.cc) 的 Web 小说和文库轻小说。**
 
-**[下载 beta0.0.4 APK](https://github.com/tusizi-ccc/novelink/releases/download/beta0.0.4/Novelink-beta0.0.4.apk)**　·　[版本记录](https://github.com/tusizi-ccc/novelink/releases)　·　[项目致谢](CREDITS.md)
+**[下载 beta0.0.5 APK](https://github.com/tusizi-ccc/novelink/releases/download/beta0.0.5/Novelink-beta0.0.5.apk)**　·　[版本记录](https://github.com/tusizi-ccc/novelink/releases)　·　[项目致谢](CREDITS.md)
 
-书架显示来源、收藏夹和作者。文库作品下载后自动入架，未收藏的标为「本地」，已收藏的标为「收藏」。
+文库「选卷阅读」支持用按钮、滑动和实体翻页键切换卷册列表，从正文返回时保留页码。Web 和文库阅读目录中的「目录」「书签」和排序按钮等宽等高。
 
 Android 7.0 及以上　·　ARM64 / x86_64　·　约 18 MiB　·　GPL-3.0-or-later
 
@@ -76,22 +76,22 @@ Novelink 沿用 [Kindlia](https://github.com/mmnnwjw/Kindlia) 的 Rust 阅读核
 
 从 [GitHub Releases](https://github.com/tusizi-ccc/novelink/releases) 下载以 `.apk` 结尾的安装包，在设备上打开安装。一个安装包包含 `arm64-v8a` 和 `x86_64` 两种架构。仅支持 32 位应用的设备无法安装。
 
-**从 beta0.0.3 升级请直接覆盖安装。** beta0.0.4 沿用包名 `cc.novelia.novelink` 和原调试签名。卸载会删除应用私有目录里的本地数据。如果系统提示签名冲突，先核对旧包来源，保留原应用。
+**从 beta0.0.4 升级请直接覆盖安装。** beta0.0.5 沿用包名 `cc.novelia.novelink` 和原调试签名。卸载会删除应用私有目录里的本地数据。如果系统提示签名冲突，先核对旧包来源，保留原应用。
 
 已安装 Kindlia 的用户可以同时保留两个应用。登录同一 Novelia 账号可访问云端收藏，Kindlia 的本地缓存和偏好不会自动迁移。
 
 在「我的 → 检查更新」可以手动查询新版本。启动时的自动检查可在「我的 → 设置 → 内容」关闭。下载和安装由用户决定。
 
 <details>
-<summary>核对 beta0.0.4 安装包与实机测试结果</summary>
+<summary>核对 beta0.0.5 安装包与实机测试结果</summary>
 
-`Novelink-beta0.0.4.apk` 的 SHA-256
+`Novelink-beta0.0.5.apk` 的 SHA-256
 
 ```text
-73c205319280ee663a8a8d7316d777e561ba309d96a40b3a4056305f800b97ce
+180408b127c2c3c9e4b910582b9566e5886a431c582e33b7723de090e4b2eb7b
 ```
 
-文石 Poke3（Android 10）通过 176 项 ARM64 测试。实机核对了书架收藏夹、选卷阅读、文库下载入架和删除最后一卷。设备安装包与发布包的 SHA-256 一致。本版未在手机、x86_64 设备或彩色墨水屏上实测。
+在 Motorola Edge 70（Android 16）上通过 179 项 ARM64 库测试。使用离线测试数据验证多页卷册往返、末页打开和返回、Web 与文库目录的按钮尺寸及排序选章。签名与 beta0.0.4 一致。未在墨水屏或 x86_64 设备上实测。
 
 下图为 beta0.0.3 的手机界面，供参考。
 
